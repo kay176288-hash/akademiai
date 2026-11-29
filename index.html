@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-palette="indigo">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <title>akademiai — Student Workspace, Library & Portfolio</title>
+    <script>
+      if (
+        (window.location.hostname === 'axiom-campus.web.app' ||
+          window.location.hostname === 'axiom-campus.firebaseapp.com') &&
+        !window.location.pathname.startsWith('/__/')
+      ) {
+        window.location.replace(
+          'https://akademiai-app.web.app' +
+            window.location.pathname +
+            window.location.search +
+            window.location.hash
+        );
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

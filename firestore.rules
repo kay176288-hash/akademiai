@@ -1,0 +1,836 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Models
+    // ===============================================================
+    //
+    // Collection: users/{uid}/studios/{docId} (Legacy StudioWorkspace - preserved for backwards compatibility)
+    // Document ID: auto-generated
+    // Fields:
+    //   - title: string (required, max 200 chars)
+    //   - subjectId: string | null (required, null or max 128 chars)
+    //   - subjectName: string (required, max 120 chars)
+    //   - materials: list (required, max 100 items)
+    //   - strokes: list (required, max 2000 items)
+    //   - items: list (required, max 500 items)
+    //   - mindmapNodes: list (required, max 500 items)
+    //   - flashcards: list (required, max 500 items)
+    //   - createdAt: timestamp (required, server timestamp, immutable after create)
+    //   - updatedAt: timestamp (required, server timestamp on create and update)
+    //
+    // Collection: studios/{studioId} (Real-Time Collaborative Study Studio with Invitation Workflow)
+    // Document ID: auto-generated
+    // Fields:
+    //   - ownerUid: string (required, 1..128 chars, creator UID, immutable on update)
+    //   - collaboratorUids: list<string> (required, size 1..25, each 1..128 chars, always contains ownerUid; owner-only editable except self-accept by pending invitee)
+    //   - collaboratorsMeta: list<map> (required, size 1..25, collaborator metadata maps; owner-only editable except self-accept by pending invitee)
+    //   - pendingInviteUids: list<string> (optional, size 0..25, each 1..128 chars; owner-only editable except self-removal on accept/decline by pending invitee)
+    //   - pendingInvitesMeta: list<map> (optional, size 0..25, pending invite metadata maps; owner-only editable except self-removal on accept/decline by pending invitee)
+    //   - title: string (required, max 200 chars)
+    //   - subjectId: string | null (required, null or max 128 chars)
+    //   - subjectName: string (required, max 120 chars)
+    //   - materials: list (required, max 100 items)
+    //   - strokes: list (required, max 2000 items)
+    //   - items: list (required, max 500 items)
+    //   - mindmapNodes: list (required, max 500 items)
+    //   - flashcards: list (required, max 500 items)
+    //   - lastEditedBy: string (required, max 120 chars)
+    //   - createdAt: timestamp (required, server timestamp on create, immutable on update)
+    //   - updatedAt: timestamp (required, server timestamp on create and update)
+    //
+    // Collection: friendships/{friendshipId} (Deterministic ID <uid1>_<uid2>)
+    // Fields:
+    //   - participantUids: list<string> (required, size 2, distinct valid UIDs, immutable on update)
+    //   - requesterUid: string (required, valid UID in participantUids, immutable on update)
+    //   - recipientUid: string (required, valid UID in participantUids, != requesterUid, immutable on update)
+    //   - participantsMeta: list<map> (required, size 2, { uid, name, handle, avatarUrl? })
+    //   - status: string (required, 'pending' on create; recipient-only transition 'pending' -> 'accepted')
+    //   - createdAt: timestamp (required, server timestamp on create, immutable on update)
+    //   - updatedAt: timestamp (required, server timestamp on create and update)
+    //
+    // Collection: presence/{uid} (Live Online/Idle/DND/Offline & In-Room Presence)
+    // Document ID: user UID
+    // Fields:
+    //   - uid: string (required, == path uid)
+    //   - name: string (required, max 120 chars)
+    //   - handle: string (required, max 64 chars)
+    //   - avatarUrl: string | null (required, null or max 400000 chars for Spark-tier DataURLs)
+    //   - status: string (required, 'online' | 'idle' | 'dnd' | 'offline')
+    //   - activityText: string (required, max 120 chars)
+    //   - activeRoomId: string | null (required, null or max 128 chars)
+    //   - lastSeenAt: timestamp (required, server timestamp on create and update)
+    //
+    // Collection: chats/{chatId} (DMs, Private Study Groups, and Public Subject Study Rooms)
+    //   - Backwards compatible with existing DMs & study_group docs without isPublic / pendingInviteUids
+    //   - Supports public rooms (isPublic == true), activeCall metadata, and room metadata
+    //   - Optional pendingInviteUids (list<string>, 0..50) & pendingInvitesMeta (list<map>, 0..50)
+    //     supporting explicit Pending Invitee Accept / Decline transitions
+    //   - Subcollection: chats/{chatId}/messages/{messageId} (author edit/delete; room members pin/react)
+    //   - Subcollection: chats/{chatId}/callPeers/{peerUid} (WebRTC peer state, heartbeat lastPingAt, reactions, stale ghost-peer pruning)
+    //   - Subcollection: chats/{chatId}/callSignals/{signalId} (WebRTC SDP offers/answers & ICE candidates)
+    //
+    // Note: Existing collections (users, focusLogs, subjects, notes, tasks, events,
+    // timetable, universities, projects, libraryItems, posts, comments)
+    // are preserved for application compatibility.
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUid(val) {
+      return val is string && val.matches('^.{1,128}$');
+    }
+
+    function isValidUidEntries(uids, minLen, maxLen) {
+      let len = uids.size();
+      return len >= minLen &&
+        len <= maxLen &&
+        (len <= 0 || (
+          isValidUid(uids[0]) &&
+          (len <= 1 || isValidUid(uids[1])) &&
+          (len <= 2 || isValidUid(uids[2])) &&
+          (len <= 3 || isValidUid(uids[3])) &&
+          (len <= 4 || isValidUid(uids[4]))
+        )) &&
+        (len <= 5 || (
+          isValidUid(uids[5]) &&
+          (len <= 6 || isValidUid(uids[6])) &&
+          (len <= 7 || isValidUid(uids[7])) &&
+          (len <= 8 || isValidUid(uids[8])) &&
+          (len <= 9 || isValidUid(uids[9]))
+        )) &&
+        (len <= 10 || (
+          isValidUid(uids[10]) &&
+          (len <= 11 || isValidUid(uids[11])) &&
+          (len <= 12 || isValidUid(uids[12])) &&
+          (len <= 13 || isValidUid(uids[13])) &&
+          (len <= 14 || isValidUid(uids[14]))
+        )) &&
+        (len <= 15 || (
+          isValidUid(uids[15]) &&
+          (len <= 16 || isValidUid(uids[16])) &&
+          (len <= 17 || isValidUid(uids[17])) &&
+          (len <= 18 || isValidUid(uids[18])) &&
+          (len <= 19 || isValidUid(uids[19]))
+        )) &&
+        (len <= 20 || (
+          isValidUid(uids[20]) &&
+          (len <= 21 || isValidUid(uids[21])) &&
+          (len <= 22 || isValidUid(uids[22])) &&
+          (len <= 23 || isValidUid(uids[23])) &&
+          (len <= 24 || isValidUid(uids[24]))
+        )) &&
+        (len <= 25 || (
+          isValidUid(uids[25]) &&
+          (len <= 26 || isValidUid(uids[26])) &&
+          (len <= 27 || isValidUid(uids[27])) &&
+          (len <= 28 || isValidUid(uids[28])) &&
+          (len <= 29 || isValidUid(uids[29]))
+        )) &&
+        (len <= 30 || (
+          isValidUid(uids[30]) &&
+          (len <= 31 || isValidUid(uids[31])) &&
+          (len <= 32 || isValidUid(uids[32])) &&
+          (len <= 33 || isValidUid(uids[33])) &&
+          (len <= 34 || isValidUid(uids[34]))
+        )) &&
+        (len <= 35 || (
+          isValidUid(uids[35]) &&
+          (len <= 36 || isValidUid(uids[36])) &&
+          (len <= 37 || isValidUid(uids[37])) &&
+          (len <= 38 || isValidUid(uids[38])) &&
+          (len <= 39 || isValidUid(uids[39]))
+        )) &&
+        (len <= 40 || (
+          isValidUid(uids[40]) &&
+          (len <= 41 || isValidUid(uids[41])) &&
+          (len <= 42 || isValidUid(uids[42])) &&
+          (len <= 43 || isValidUid(uids[43])) &&
+          (len <= 44 || isValidUid(uids[44]))
+        )) &&
+        (len <= 45 || (
+          isValidUid(uids[45]) &&
+          (len <= 46 || isValidUid(uids[46])) &&
+          (len <= 47 || isValidUid(uids[47])) &&
+          (len <= 48 || isValidUid(uids[48])) &&
+          (len <= 49 || isValidUid(uids[49]))
+        ));
+    }
+
+    function isValidUidList(uids, minLen, maxLen) {
+      return uids is list && isValidUidEntries(uids, minLen, maxLen);
+    }
+
+    function isValidMapEntries(items, minLen, maxLen) {
+      let len = items.size();
+      return len >= minLen &&
+        len <= maxLen &&
+        (len <= 0 || (
+          items[0] is map &&
+          (len <= 1 || items[1] is map) &&
+          (len <= 2 || items[2] is map) &&
+          (len <= 3 || items[3] is map) &&
+          (len <= 4 || items[4] is map)
+        )) &&
+        (len <= 5 || (
+          items[5] is map &&
+          (len <= 6 || items[6] is map) &&
+          (len <= 7 || items[7] is map) &&
+          (len <= 8 || items[8] is map) &&
+          (len <= 9 || items[9] is map)
+        )) &&
+        (len <= 10 || (
+          items[10] is map &&
+          (len <= 11 || items[11] is map) &&
+          (len <= 12 || items[12] is map) &&
+          (len <= 13 || items[13] is map) &&
+          (len <= 14 || items[14] is map)
+        )) &&
+        (len <= 15 || (
+          items[15] is map &&
+          (len <= 16 || items[16] is map) &&
+          (len <= 17 || items[17] is map) &&
+          (len <= 18 || items[18] is map) &&
+          (len <= 19 || items[19] is map)
+        )) &&
+        (len <= 20 || (
+          items[20] is map &&
+          (len <= 21 || items[21] is map) &&
+          (len <= 22 || items[22] is map) &&
+          (len <= 23 || items[23] is map) &&
+          (len <= 24 || items[24] is map)
+        )) &&
+        (len <= 25 || (
+          items[25] is map &&
+          (len <= 26 || items[26] is map) &&
+          (len <= 27 || items[27] is map) &&
+          (len <= 28 || items[28] is map) &&
+          (len <= 29 || items[29] is map)
+        )) &&
+        (len <= 30 || (
+          items[30] is map &&
+          (len <= 31 || items[31] is map) &&
+          (len <= 32 || items[32] is map) &&
+          (len <= 33 || items[33] is map) &&
+          (len <= 34 || items[34] is map)
+        )) &&
+        (len <= 35 || (
+          items[35] is map &&
+          (len <= 36 || items[36] is map) &&
+          (len <= 37 || items[37] is map) &&
+          (len <= 38 || items[38] is map) &&
+          (len <= 39 || items[39] is map)
+        )) &&
+        (len <= 40 || (
+          items[40] is map &&
+          (len <= 41 || items[41] is map) &&
+          (len <= 42 || items[42] is map) &&
+          (len <= 43 || items[43] is map) &&
+          (len <= 44 || items[44] is map)
+        )) &&
+        (len <= 45 || (
+          items[45] is map &&
+          (len <= 46 || items[46] is map) &&
+          (len <= 47 || items[47] is map) &&
+          (len <= 48 || items[48] is map) &&
+          (len <= 49 || items[49] is map)
+        ));
+    }
+
+    function isValidMapList(items, minLen, maxLen) {
+      return items is list && isValidMapEntries(items, minLen, maxLen);
+    }
+
+    function isValidParticipantMeta(m) {
+      return m is map &&
+        m.keys().hasAll(['uid', 'name', 'handle']) &&
+        m.keys().hasOnly(['uid', 'name', 'handle', 'avatarUrl']) &&
+        isValidUid(m.uid) &&
+        m.name is string && m.name.size() <= 200 &&
+        m.handle is string && m.handle.size() <= 100 &&
+        (!('avatarUrl' in m) || m.avatarUrl == null || (m.avatarUrl is string && m.avatarUrl.size() <= 400000));
+    }
+
+    function isChatAccessible(chatData) {
+      return isSignedIn() && (
+        chatData.get('isPublic', false) == true ||
+        request.auth.uid in chatData.get('participantUids', [])
+      );
+    }
+
+    function getChatData(chatId) {
+      return get(/databases/$(database)/documents/chats/$(chatId)).data;
+    }
+
+    function isChatAccessibleById(chatId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/chats/$(chatId)) &&
+        isChatAccessible(getChatData(chatId));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidStudioWorkspace(data) {
+      let requiredFields = [
+        'title',
+        'subjectId',
+        'subjectName',
+        'materials',
+        'strokes',
+        'items',
+        'mindmapNodes',
+        'flashcards',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(requiredFields) &&
+        data.title is string && data.title.size() <= 200 &&
+        (data.subjectId == null || (data.subjectId is string && data.subjectId.size() <= 128)) &&
+        data.subjectName is string && data.subjectName.size() <= 120 &&
+        data.materials is list && data.materials.size() <= 100 &&
+        data.strokes is list && data.strokes.size() <= 2000 &&
+        data.items is list && data.items.size() <= 500 &&
+        data.mindmapNodes is list && data.mindmapNodes.size() <= 500 &&
+        data.flashcards is list && data.flashcards.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSharedStudio(data) {
+      let requiredFields = [
+        'ownerUid',
+        'collaboratorUids',
+        'collaboratorsMeta',
+        'title',
+        'subjectId',
+        'subjectName',
+        'materials',
+        'strokes',
+        'items',
+        'mindmapNodes',
+        'flashcards',
+        'lastEditedBy',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'ownerUid',
+        'collaboratorUids',
+        'collaboratorsMeta',
+        'pendingInviteUids',
+        'pendingInvitesMeta',
+        'title',
+        'subjectId',
+        'subjectName',
+        'materials',
+        'strokes',
+        'items',
+        'mindmapNodes',
+        'flashcards',
+        'lastEditedBy',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        isValidUid(data.ownerUid) &&
+        isValidUidList(data.collaboratorUids, 1, 25) &&
+        data.ownerUid in data.collaboratorUids &&
+        isValidMapList(data.collaboratorsMeta, 1, 25) &&
+        (!('pendingInviteUids' in data) || isValidUidList(data.pendingInviteUids, 0, 25)) &&
+        (!('pendingInvitesMeta' in data) || isValidMapList(data.pendingInvitesMeta, 0, 25)) &&
+        data.title is string && data.title.size() <= 200 &&
+        (data.subjectId == null || (data.subjectId is string && data.subjectId.size() <= 128)) &&
+        data.subjectName is string && data.subjectName.size() <= 120 &&
+        data.materials is list && data.materials.size() <= 100 &&
+        data.strokes is list && data.strokes.size() <= 2000 &&
+        data.items is list && data.items.size() <= 500 &&
+        data.mindmapNodes is list && data.mindmapNodes.size() <= 500 &&
+        data.flashcards is list && data.flashcards.size() <= 500 &&
+        data.lastEditedBy is string && data.lastEditedBy.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isPendingStudioInvitee() {
+      return 'pendingInviteUids' in resource.data &&
+        request.auth.uid in resource.data.pendingInviteUids &&
+        !(request.auth.uid in resource.data.collaboratorUids);
+    }
+
+    function isSelfRemovedFromPendingInvites() {
+      return 'pendingInviteUids' in request.resource.data &&
+        !(request.auth.uid in request.resource.data.pendingInviteUids) &&
+        request.resource.data.pendingInviteUids.size() == resource.data.pendingInviteUids.size() - 1 &&
+        resource.data.pendingInviteUids.hasAll(request.resource.data.pendingInviteUids) &&
+        request.resource.data.pendingInviteUids.toSet() ==
+          resource.data.pendingInviteUids.toSet().difference([request.auth.uid].toSet()) &&
+        (
+          !('pendingInvitesMeta' in resource.data)
+            ? (!('pendingInvitesMeta' in request.resource.data) || request.resource.data.pendingInvitesMeta.size() == 0)
+            : (
+                'pendingInvitesMeta' in request.resource.data &&
+                resource.data.pendingInvitesMeta.hasAll(request.resource.data.pendingInvitesMeta) &&
+                (
+                  resource.data.pendingInvitesMeta.size() == 0
+                    ? request.resource.data.pendingInvitesMeta.size() == 0
+                    : request.resource.data.pendingInvitesMeta.size() == resource.data.pendingInvitesMeta.size() - 1
+                )
+              )
+        );
+    }
+
+    function isValidStudioInviteDecision() {
+      let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      return (
+        // Decline branch: remove self from pending invites only
+        changedKeys.hasOnly([
+          'pendingInviteUids',
+          'pendingInvitesMeta',
+          'updatedAt'
+        ]) ||
+        // Accept branch: remove self from pending invites and add self to active collaborators
+        (
+          changedKeys.hasOnly([
+            'pendingInviteUids',
+            'pendingInvitesMeta',
+            'collaboratorUids',
+            'collaboratorsMeta',
+            'updatedAt'
+          ]) &&
+          request.auth.uid in request.resource.data.collaboratorUids &&
+          request.resource.data.collaboratorUids.size() == resource.data.collaboratorUids.size() + 1 &&
+          request.resource.data.collaboratorUids.hasAll(resource.data.collaboratorUids) &&
+          request.resource.data.collaboratorUids.toSet() ==
+            resource.data.collaboratorUids.toSet().union([request.auth.uid].toSet()) &&
+          request.resource.data.collaboratorsMeta.size() == resource.data.collaboratorsMeta.size() + 1 &&
+          request.resource.data.collaboratorsMeta.hasAll(resource.data.collaboratorsMeta)
+        )
+      );
+    }
+
+    function isValidStudioInviteResponse() {
+      return isPendingStudioInvitee() &&
+        isSelfRemovedFromPendingInvites() &&
+        isValidStudioInviteDecision();
+    }
+
+    function isValidFriendship(data) {
+      let requiredFields = [
+        'participantUids',
+        'requesterUid',
+        'recipientUid',
+        'participantsMeta',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(requiredFields) &&
+        data.participantUids is list &&
+        data.participantUids.size() == 2 &&
+        isValidUid(data.participantUids[0]) &&
+        isValidUid(data.participantUids[1]) &&
+        data.participantUids[0] != data.participantUids[1] &&
+        isValidUid(data.requesterUid) &&
+        isValidUid(data.recipientUid) &&
+        data.requesterUid != data.recipientUid &&
+        data.requesterUid in data.participantUids &&
+        data.recipientUid in data.participantUids &&
+        data.participantsMeta is list &&
+        data.participantsMeta.size() == 2 &&
+        isValidParticipantMeta(data.participantsMeta[0]) &&
+        isValidParticipantMeta(data.participantsMeta[1]) &&
+        data.status in ['pending', 'accepted'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPresence(data, uid) {
+      let requiredFields = [
+        'uid',
+        'name',
+        'handle',
+        'avatarUrl',
+        'status',
+        'activityText',
+        'activeRoomId',
+        'lastSeenAt'
+      ];
+      return data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(requiredFields) &&
+        data.uid == uid &&
+        isValidUid(data.uid) &&
+        data.name is string && data.name.size() <= 120 &&
+        data.handle is string && data.handle.size() <= 64 &&
+        (data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 400000)) &&
+        data.status in ['online', 'idle', 'dnd', 'offline'] &&
+        data.activityText is string && data.activityText.size() <= 120 &&
+        (data.activeRoomId == null || (data.activeRoomId is string && data.activeRoomId.size() <= 128)) &&
+        data.lastSeenAt is timestamp;
+    }
+
+    function isValidChatRoom(data) {
+      return data.keys().size() <= 35 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        (!('topic' in data) || data.topic == null || (data.topic is string && data.topic.size() <= 300)) &&
+        (!('isPublic' in data) || data.isPublic is bool) &&
+        (!('participantUids' in data)
+          ? data.get('isPublic', false) == true
+          : (data.participantUids is list && data.participantUids.size() <= 500)) &&
+        (!('participantsMeta' in data) || (data.participantsMeta is list && data.participantsMeta.size() <= 500)) &&
+        (!('pendingInviteUids' in data) || isValidUidList(data.pendingInviteUids, 0, 50)) &&
+        (!('pendingInvitesMeta' in data) || isValidMapList(data.pendingInvitesMeta, 0, 50)) &&
+        (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 500)) &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+        (!('type' in data) || (data.type is string && data.type.size() <= 40)) &&
+        (!('activeCall' in data) || data.activeCall == null || data.activeCall is map);
+    }
+
+    function isPendingChatInvitee() {
+      return 'pendingInviteUids' in resource.data &&
+        request.auth.uid in resource.data.pendingInviteUids &&
+        !(request.auth.uid in resource.data.get('participantUids', []));
+    }
+
+    function isValidChatInviteDecision() {
+      let changedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      return (
+        // Decline branch: remove self from pending invites only
+        changedKeys.hasOnly([
+          'pendingInviteUids',
+          'pendingInvitesMeta'
+        ]) ||
+        // Accept branch: remove self from pending invites and add self to active room participants
+        (
+          changedKeys.hasOnly([
+            'pendingInviteUids',
+            'pendingInvitesMeta',
+            'participantUids',
+            'participantsMeta'
+          ]) &&
+          'participantUids' in request.resource.data &&
+          request.auth.uid in request.resource.data.participantUids &&
+          request.resource.data.participantUids.size() == resource.data.get('participantUids', []).size() + 1 &&
+          request.resource.data.participantUids.hasAll(resource.data.get('participantUids', [])) &&
+          request.resource.data.participantUids.toSet() ==
+            resource.data.get('participantUids', []).toSet().union([request.auth.uid].toSet()) &&
+          'participantsMeta' in request.resource.data &&
+          request.resource.data.participantsMeta.size() == resource.data.get('participantsMeta', []).size() + 1 &&
+          request.resource.data.participantsMeta.hasAll(resource.data.get('participantsMeta', []))
+        )
+      );
+    }
+
+    function isValidChatInviteResponse() {
+      return isPendingChatInvitee() &&
+        isSelfRemovedFromPendingInvites() &&
+        isValidChatInviteDecision();
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().size() <= 20 &&
+        isValidUid(data.senderUid) &&
+        data.senderName is string && data.senderName.size() <= 120 &&
+        data.content is string && data.content.size() <= 15000 &&
+        (!('isAi' in data) || data.isAi is bool) &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 400000)) &&
+        (!('sharedCard' in data) || data.sharedCard == null || data.sharedCard is map) &&
+        (!('pinned' in data) || data.pinned is bool) &&
+        (!('reactions' in data) || data.reactions is map) &&
+        (!('createdAt' in data) || data.createdAt is timestamp);
+    }
+
+    function isValidCallPeer(data, peerUid) {
+      return data.keys().size() <= 24 &&
+        (!('uid' in data) || data.uid == peerUid) &&
+        (!('name' in data) || (data.name is string && data.name.size() <= 120)) &&
+        (!('handle' in data) || (data.handle is string && data.handle.size() <= 64)) &&
+        (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 400000)) &&
+        (!('micMuted' in data) || data.micMuted is bool) &&
+        (!('cameraOn' in data) || data.cameraOn is bool) &&
+        (!('screenSharing' in data) || data.screenSharing is bool) &&
+        (!('joinedAt' in data) || (data.joinedAt is timestamp && data.joinedAt <= request.time + duration.value(5, 's'))) &&
+        (!('lastPingAt' in data) || (data.lastPingAt is timestamp && data.lastPingAt <= request.time + duration.value(5, 's'))) &&
+        (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 128)) &&
+        (!('lastReaction' in data) || data.lastReaction == null || (data.lastReaction is map && data.lastReaction.keys().size() <= 10));
+    }
+
+    function isStaleCallPeer() {
+      return (
+        'lastPingAt' in resource.data &&
+        resource.data.lastPingAt is timestamp &&
+        resource.data.lastPingAt < request.time - duration.value(30, 's')
+      ) || (
+        !('lastPingAt' in resource.data) &&
+        (
+          !('joinedAt' in resource.data) ||
+          (
+            resource.data.joinedAt is timestamp &&
+            resource.data.joinedAt < request.time - duration.value(45, 's')
+          )
+        )
+      );
+    }
+
+    function isValidCallSignal(data) {
+      return data.keys().size() <= 15 &&
+        (!('fromUid' in data) || data.fromUid == request.auth.uid) &&
+        (!('senderUid' in data) || data.senderUid == request.auth.uid) &&
+        (!('toUid' in data) || isValidUid(data.toUid)) &&
+        (!('type' in data) || (data.type is string && data.type.size() <= 40)) &&
+        (!('kind' in data) || (data.kind is string && data.kind.size() <= 30)) &&
+        (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 128)) &&
+        (!('sdp' in data) || data.sdp == null || (data.sdp is string && data.sdp.size() <= 65536)) &&
+        (!('payload' in data) || (data.payload is string && data.payload.size() <= 65536));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /studios/{studioId} {
+      // Both active collaborators and pending invitees can read/subscribe via array-contains queries.
+      // collaboratorUids is checked first so legacy top-level studios without pendingInviteUids short-circuit cleanly.
+      allow read: if isSignedIn() && (
+        request.auth.uid in resource.data.collaboratorUids ||
+        request.auth.uid in resource.data.pendingInviteUids
+      );
+      allow create: if isSignedIn() &&
+        isValidSharedStudio(request.resource.data) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.auth.uid in request.resource.data.collaboratorUids &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidSharedStudio(request.resource.data) &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          // (a) Owner: full studio, collaborator, and pending invite management
+          resource.data.ownerUid == request.auth.uid ||
+          // (b) Active Collaborator (non-owner): studio content edits only
+          (
+            request.auth.uid in resource.data.collaboratorUids &&
+            areImmutableFieldsUnchanged([
+              'collaboratorUids',
+              'collaboratorsMeta',
+              'pendingInviteUids',
+              'pendingInvitesMeta'
+            ])
+          ) ||
+          // (c) Pending Invitee: accept or decline their own invitation only
+          isValidStudioInviteResponse()
+        );
+      allow delete: if isSignedIn() &&
+        resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /friendships/{friendshipId} {
+      // Split get vs list: allows deterministic getDoc checks when doc does not yet exist,
+      // while keeping list queries strictly query-prover compatible with array-contains.
+      allow get: if isSignedIn() && (
+        resource == null ||
+        request.auth.uid in resource.data.participantUids
+      );
+      allow list: if isSignedIn() &&
+        request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() &&
+        isValidFriendship(request.resource.data) &&
+        (
+          friendshipId == request.resource.data.participantUids[0] + '_' + request.resource.data.participantUids[1] ||
+          friendshipId == request.resource.data.participantUids[1] + '_' + request.resource.data.participantUids[0]
+        ) &&
+        request.resource.data.requesterUid == request.auth.uid &&
+        request.auth.uid in request.resource.data.participantUids &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidFriendship(request.resource.data) &&
+        request.auth.uid == resource.data.recipientUid &&
+        resource.data.status == 'pending' &&
+        request.resource.data.status == 'accepted' &&
+        areImmutableFieldsUnchanged([
+          'participantUids',
+          'requesterUid',
+          'recipientUid',
+          'createdAt'
+        ]) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isSignedIn() &&
+        request.auth.uid in resource.data.participantUids;
+    }
+
+    match /presence/{uid} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(uid) &&
+        isValidPresence(request.resource.data, uid) &&
+        request.resource.data.lastSeenAt == request.time;
+      allow delete: if isOwner(uid);
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isOwner(uid);
+
+      match /focusLogs/{logId} {
+        allow read: if isSignedIn();
+        allow write: if isOwner(uid);
+      }
+
+      match /subjects/{docId} { allow read, write: if isOwner(uid); }
+      match /notes/{docId} { allow read, write: if isOwner(uid); }
+      match /tasks/{docId} { allow read, write: if isOwner(uid); }
+      match /events/{docId} { allow read, write: if isOwner(uid); }
+      match /timetable/{docId} { allow read, write: if isOwner(uid); }
+      match /universities/{docId} { allow read, write: if isOwner(uid); }
+      match /studios/{docId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidStudioWorkspace(request.resource.data) &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(uid) &&
+          isValidStudioWorkspace(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    match /projects/{projectId} {
+      allow read: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || resource.data.showInPortfolio == true);
+      allow create: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /libraryItems/{itemId} {
+      allow read: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || resource.data.isPublic == true);
+      allow create: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['upvotedBy', 'savedCount'])
+      );
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /posts/{postId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.authorUid == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.authorUid == request.auth.uid ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy', 'bookmarkedBy', 'pollOptions', 'commentCount'])
+      );
+      allow delete: if isSignedIn() && resource.data.authorUid == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.authorUid == request.auth.uid;
+        allow delete: if isSignedIn() && resource.data.authorUid == request.auth.uid;
+      }
+    }
+
+    match /chats/{chatId} {
+      // Split get vs list:
+      // - get allows deterministic public room seeding checks (resource == null), legacy docs without isPublic,
+      //   active participants, and pending room invitees.
+      // - list stays 100% query-prover compatible for where('isPublic', '==', true),
+      //   where('participantUids', 'array-contains', uid), and where('pendingInviteUids', 'array-contains', uid).
+      allow get: if isSignedIn() && (
+        resource == null ||
+        isChatAccessible(resource.data) ||
+        request.auth.uid in resource.data.get('pendingInviteUids', [])
+      );
+      allow list: if isSignedIn() && (
+        resource.data.isPublic == true ||
+        request.auth.uid in resource.data.participantUids ||
+        request.auth.uid in resource.data.pendingInviteUids
+      );
+      allow create: if isSignedIn() &&
+        isValidChatRoom(request.resource.data) &&
+        isChatAccessible(request.resource.data) &&
+        (
+          request.resource.data.get('isPublic', false) == true ||
+          !('createdBy' in request.resource.data) ||
+          request.resource.data.createdBy == request.auth.uid
+        );
+      allow update: if isSignedIn() &&
+        isValidChatRoom(request.resource.data) &&
+        request.resource.data.get('isPublic', false) == resource.data.get('isPublic', false) &&
+        request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '') &&
+        (
+          isChatAccessible(resource.data) ||
+          isValidChatInviteResponse()
+        );
+      allow delete: if isSignedIn() && (
+        resource.data.get('createdBy', '') == request.auth.uid ||
+        (
+          resource.data.get('type', '') == 'dm' &&
+          request.auth.uid in resource.data.get('participantUids', [])
+        )
+      );
+
+      match /messages/{messageId} {
+        allow read: if isChatAccessibleById(chatId);
+        allow create: if isChatAccessibleById(chatId) &&
+          isValidChatMessage(request.resource.data) &&
+          request.resource.data.senderUid == request.auth.uid &&
+          (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time);
+        allow update: if isChatAccessibleById(chatId) &&
+          isValidChatMessage(request.resource.data) &&
+          request.resource.data.senderUid == resource.data.senderUid &&
+          areImmutableFieldsUnchanged(['senderUid', 'createdAt']) &&
+          (
+            resource.data.senderUid == request.auth.uid ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned', 'reactions'])
+          );
+        allow delete: if isSignedIn() &&
+          resource.data.senderUid == request.auth.uid;
+      }
+
+      match /callPeers/{peerUid} {
+        allow read: if isChatAccessibleById(chatId);
+        allow create, update: if isOwner(peerUid) &&
+          isChatAccessibleById(chatId) &&
+          isValidCallPeer(request.resource.data, peerUid);
+        allow delete: if isChatAccessibleById(chatId) && (
+          isOwner(peerUid) ||
+          getChatData(chatId).get('createdBy', '') == request.auth.uid ||
+          isStaleCallPeer()
+        );
+      }
+
+      match /callSignals/{signalId} {
+        allow read: if isChatAccessibleById(chatId);
+        allow create: if isChatAccessibleById(chatId) &&
+          isValidCallSignal(request.resource.data);
+        allow delete: if isChatAccessibleById(chatId);
+      }
+    }
+
+    // Explicit default deny for all unmatched paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
