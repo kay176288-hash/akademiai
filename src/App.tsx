@@ -95,8 +95,8 @@ export function App() {
   });
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-  }, [theme]);
+    document.documentElement.setAttribute('data-theme', authUid ? theme : 'light');
+  }, [theme, authUid]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-palette', authUid ? palette : 'indigo');

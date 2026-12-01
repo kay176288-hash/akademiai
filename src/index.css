@@ -595,11 +595,67 @@
   overflow-y: hidden;
 }
 
+/* Landing page KaTeX & Stripe-inspired 3D architectural utilities */
+.landing-katex .katex {
+  color: #0F172A;
+}
+.landing-katex-dark .katex {
+  color: #F8FAFC;
+}
+.landing-katex .katex-display {
+  margin: 0 !important;
+  padding: 0.55rem 0.75rem;
+  border-radius: 10px;
+  background-color: #F8FAFC;
+  border: 1px solid #E2E8F0;
+}
+
+.landing-stage-3d {
+  perspective: 1600px;
+  perspective-origin: 50% 42%;
+}
+
+.landing-preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.landing-architectural-grid {
+  background-image: linear-gradient(to right, rgba(15, 23, 42, 0.045) 1px, transparent 1px);
+  background-size: 25% 100%;
+}
+
+.landing-architectural-grid-dark {
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 25% 100%;
+}
+
+@keyframes landing-eq-bar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.landing-eq-bar {
+  transform-origin: bottom center;
+  animation: landing-eq-bar 1.1s ease-in-out infinite;
+}
+
+@keyframes landing-dash-flow {
+  from { stroke-dashoffset: 32; }
+  to { stroke-dashoffset: 0; }
+}
+
+.landing-dash-flow {
+  stroke-dasharray: 5 7;
+  animation: landing-dash-flow 1.35s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .card-3d-inner {
     transition: opacity 150ms ease;
   }
-  .skeleton-shimmer {
+  .skeleton-shimmer,
+  .landing-eq-bar,
+  .landing-dash-flow {
     animation: none;
   }
 }
