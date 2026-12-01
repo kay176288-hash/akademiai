@@ -108,7 +108,7 @@ import {
   formatFileSize,
   openFileSafely,
 } from '../../utils/fileHelpers';
-import { translate } from '../../utils/i18n';
+import { getLanguageSpec, translate } from '../../utils/i18n';
 import { RoomCallStage, type CallReactionBurst } from './RoomCallStage';
 
 const ROOM_COLOR_STYLES: Record<
@@ -190,11 +190,11 @@ function toDateObj(ts: unknown): Date | null {
   return null;
 }
 
-function formatDateHeading(d: Date): string {
-  return d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+function formatDateHeading(d: Date, locale: string): string {
+  return d.toLocaleDateString(locale, { month: 'long', day: 'numeric', year: 'numeric' });
 }
 
-function formatMessageTime(ts: unknown): string {
+function formatMessageTime(ts: unknown, locale: string): string {
   const d = toDateObj(ts);
   if (!d) return 'Just now';
   const now = new Date();
@@ -202,9 +202,15 @@ function formatMessageTime(ts: unknown): string {
     d.getFullYear() === now.getFullYear() &&
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate();
-  const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const timeStr = d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
   if (sameDay) return `Today at ${timeStr}`;
-  return `${d.toLocaleDateString([], { month: '2-digit', day: '2-digit', year: 'numeric' })} ${timeStr}`;
+  return `${d.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })} · ${timeStr}`;
+}
+
+function formatShortTime(ts: unknown, locale: string): string {
+  const d = toDateObj(ts);
+  if (!d) return '';
+  return d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
 }
 
 function AvatarWithPresence({
@@ -339,62 +345,20 @@ export function RoomsHub() {
   const [callStageMinimized, setCallStageMinimized] = useState(false);
   const [callExpanded, setCallExpanded] = useState(false);
   const [roomsFullScreen, setRoomsFullScreen] = useState(false);
+  const [mobileRoomsNavOpen, setMobileRoomsNavOpen] = useState(false);
   const [reactionBursts, setReactionBursts] = useState<CallReactionBurst[]>([]);
   const [respondingRoomInviteId, setRespondingRoomInviteId] = useState<string | null>(null);
+  const locale = getLanguageSpec(language).speechLocale;
 
-  // Composer hover-to-open close timers (smooth cursor bridge from trigger button to popover)
-  const plusHoverTimerRef = useRef<number | null>(null);
-  const stickerHoverTimerRef = useRef<number | null>(null);
-  const emojiHoverTimerRef = useRef<number | null>(null);
+  // Toggle Rooms Full Screen cleanly (never call external store setState inside a state updater!)
+  const toggleRoomsFullScreen = useCallback((next?: boolean) => {
+    setRoomsFullScreen((prev) => (next !== undefined ? next : !prev));
+  }, []);
 
-  const openHoverMenu = (menu: 'plus' | 'sticker' | 'emoji') => {
-    if (plusHoverTimerRef.current) window.clearTimeout(plusHoverTimerRef.current);
-    if (stickerHoverTimerRef.current) window.clearTimeout(stickerHoverTimerRef.current);
-    if (emojiHoverTimerRef.current) window.clearTimeout(emojiHoverTimerRef.current);
-    setPlusMenuOpen(menu === 'plus');
-    setStickerMenuOpen(menu === 'sticker');
-    setEmojiMenuOpen(menu === 'emoji');
-  };
-
-  const scheduleCloseHoverMenu = (menu: 'plus' | 'sticker' | 'emoji') => {
-    const ref =
-      menu === 'plus'
-        ? plusHoverTimerRef
-        : menu === 'sticker'
-          ? stickerHoverTimerRef
-          : emojiHoverTimerRef;
-    if (ref.current) window.clearTimeout(ref.current);
-    ref.current = window.setTimeout(() => {
-      if (menu === 'plus') setPlusMenuOpen(false);
-      else if (menu === 'sticker') setStickerMenuOpen(false);
-      else setEmojiMenuOpen(false);
-    }, 200);
-  };
-
-  const cancelCloseHoverMenu = (menu: 'plus' | 'sticker' | 'emoji') => {
-    const ref =
-      menu === 'plus'
-        ? plusHoverTimerRef
-        : menu === 'sticker'
-          ? stickerHoverTimerRef
-          : emojiHoverTimerRef;
-    if (ref.current) {
-      window.clearTimeout(ref.current);
-      ref.current = null;
-    }
-  };
-
-  // Close AXIOM main sidebar whenever Rooms or Call enters Full Screen; restore on exit
-  const toggleRoomsFullScreen = useCallback(
-    (next?: boolean) => {
-      setRoomsFullScreen((prev) => {
-        const target = next !== undefined ? next : !prev;
-        setSidebarCollapsed(target);
-        return target;
-      });
-    },
-    [setSidebarCollapsed]
-  );
+  // Sync sidebar collapse safely in an effect whenever roomsFullScreen changes
+  useEffect(() => {
+    setSidebarCollapsed(roomsFullScreen);
+  }, [roomsFullScreen, setSidebarCollapsed]);
 
   // Restore sidebar cleanly when navigating away from Rooms
   useEffect(() => {
@@ -1461,22 +1425,24 @@ export function RoomsHub() {
   );
 
   return (
-    <div
-      className={
-        roomsFullScreen
-          ? 'h-[calc(100vh-64px)] w-full overflow-hidden p-0'
-          : 'h-[calc(100vh-64px)] w-full overflow-hidden p-3 sm:p-4'
-      }
-    >
-      <div
-        className={`relative flex h-full w-full overflow-hidden ${
-          roomsFullScreen ? 'bg-surface' : 'axiom-card'
-        }`}
-      >
+    <div className="h-[calc(100vh-64px)] w-full overflow-hidden">
+      <div className="relative flex h-full w-full overflow-hidden bg-surface">
+        {/* Mobile Backdrop when Rooms Nav Drawer is open */}
+        {mobileRoomsNavOpen && (
+          <div
+            onClick={() => setMobileRoomsNavOpen(false)}
+            className="fixed inset-0 z-30 bg-black/45 md:hidden"
+          />
+        )}
+
         {/* ================================================================
             LEFT COMPOSITE SIDEBAR (Room Rail + Middle List + Pinned User Dock)
            ================================================================ */}
-        <div className="flex w-[280px] shrink-0 flex-col border-r border-subtle bg-canvas/70 sm:w-[306px]">
+        <div
+          className={`fixed inset-y-0 left-0 top-16 z-40 flex w-[292px] shrink-0 flex-col border-r border-subtle bg-canvas transition-transform duration-200 ease-out md:static md:top-0 md:z-auto md:w-[296px] md:translate-x-0 md:bg-canvas/75 ${
+            mobileRoomsNavOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
+          }`}
+        >
           <div className="flex min-h-0 flex-1">
             {/* Far-Left Vertical Room Rail (Public & Private Subject Circles) */}
             <div className="flex w-[64px] shrink-0 flex-col items-center gap-2 border-r border-subtle bg-elevated/65 py-3">
@@ -3016,8 +2982,17 @@ export function RoomsHub() {
              ================================================================ */
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
             {/* Conversation Top Bar */}
-            <header className="relative flex min-w-0 items-center justify-between gap-2 border-b border-subtle px-4 py-2.5">
-              <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+            <header className="relative flex min-w-0 items-center justify-between gap-2 border-b border-subtle px-3 py-2.5 sm:px-4">
+              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setMobileRoomsNavOpen((v) => !v)}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-subtle bg-canvas text-secondary hover:text-primary md:hidden"
+                  title="Rooms & Direct Messages"
+                  aria-label="Toggle Rooms list"
+                >
+                  <PanelLeftOpen className="h-4 w-4" />
+                </button>
                 {activeConversation.type === 'dm' ? (
                   (() => {
                     const other = getDmOther(activeConversation);
@@ -3173,7 +3148,7 @@ export function RoomsHub() {
                   )}
                 </button>
 
-                <div className="relative ml-1 hidden md:block">
+                <div className="relative ml-1 hidden xl:block">
                   <input
                     value={msgSearch}
                     onChange={(e) => setMsgSearch(e.target.value)}
@@ -3352,29 +3327,54 @@ export function RoomsHub() {
                         ([, uids]) => uids.length > 0
                       );
 
+                      // Discord-style consecutive message grouping (same author within 6 minutes)
+                      const isGroupedContinuation = Boolean(
+                        !msg.isCallEvent &&
+                          !showDateDivider &&
+                          prev &&
+                          !prev.isCallEvent &&
+                          prev.senderUid === msg.senderUid &&
+                          Boolean(prev.isAi) === Boolean(msg.isAi) &&
+                          curDate &&
+                          prevDate &&
+                          curDate.getTime() - prevDate.getTime() <= 6 * 60_000
+                      );
+
                       return (
                         <div key={msg.id}>
                           {showDateDivider && curDate && (
                             <div className="my-4 flex items-center gap-3">
                               <div className="h-px flex-1 bg-[var(--border-subtle)]" />
-                              <span className="text-[11px] font-semibold text-muted">
-                                {formatDateHeading(curDate)}
+                              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-[11px] font-semibold text-muted">
+                                {formatDateHeading(curDate, locale)}
                               </span>
                               <div className="h-px flex-1 bg-[var(--border-subtle)]" />
                             </div>
                           )}
 
                           {msg.isCallEvent ? (
-                            <div className="flex items-center gap-2.5 rounded-xl px-2 py-2 text-[12.5px] text-secondary">
-                              <PhoneCall className="h-4 w-4 shrink-0 text-emerald-500" />
-                              <span className="font-medium text-primary">{msg.content}</span>
-                              <span className="text-[11px] text-muted">
-                                {formatMessageTime(msg.createdAt)}
-                              </span>
+                            <div className="my-1.5 flex items-center justify-center">
+                              <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-subtle bg-canvas/85 px-3 py-1 text-[11.5px] text-secondary">
+                                <PhoneCall className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                                <span className="font-medium text-primary">{msg.content}</span>
+                                <span className="text-[10.5px] text-muted">
+                                  {formatShortTime(msg.createdAt, locale)}
+                                </span>
+                              </div>
                             </div>
                           ) : (
-                            <div className="group relative flex items-start gap-3 rounded-xl px-2.5 py-2 transition-colors hover:bg-canvas/85">
-                              {msg.isAi ? (
+                            <div
+                              className={`group relative flex items-start gap-3 rounded-xl px-2.5 transition-colors hover:bg-canvas/85 ${
+                                isGroupedContinuation ? 'py-0.5' : 'mt-2 py-1.5'
+                              }`}
+                            >
+                              {isGroupedContinuation ? (
+                                <div className="flex w-9 shrink-0 items-center justify-end pr-0.5 pt-1">
+                                  <span className="font-mono text-[9.5px] text-muted opacity-0 transition-opacity group-hover:opacity-100">
+                                    {formatShortTime(msg.createdAt, locale)}
+                                  </span>
+                                </div>
+                              ) : msg.isAi ? (
                                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent-cobalt)] text-white shadow-xs">
                                   <Sparkles className="h-4 w-4" />
                                 </div>
@@ -3387,25 +3387,30 @@ export function RoomsHub() {
                               )}
 
                               <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span data-no-translate="true" className="text-[13.5px] font-bold text-primary">
-                                    {msg.senderName}
-                                  </span>
-                                  {msg.senderBadge && (
-                                    <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-cobalt-soft)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--accent-cobalt)]">
-                                      • {msg.senderBadge}
+                                {!isGroupedContinuation && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      data-no-translate="true"
+                                      className="text-[13.5px] font-bold text-primary"
+                                    >
+                                      {msg.senderName}
                                     </span>
-                                  )}
-                                  <span className="text-[11px] text-muted">
-                                    {formatMessageTime(msg.createdAt)}
-                                  </span>
-                                  {msg.pinned && (
-                                    <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                                      <Pin className="h-2.5 w-2.5" />
-                                      Pinned
+                                    {msg.senderBadge && (
+                                      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-cobalt-soft)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--accent-cobalt)]">
+                                        {msg.senderBadge}
+                                      </span>
+                                    )}
+                                    <span className="text-[11px] text-muted">
+                                      {formatMessageTime(msg.createdAt, locale)}
                                     </span>
-                                  )}
-                                </div>
+                                    {msg.pinned && (
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                        <Pin className="h-2.5 w-2.5" />
+                                        Pinned
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
 
                                 {msg.content && (
                                   <div
@@ -3721,13 +3726,9 @@ export function RoomsHub() {
                     </div>
                   )}
 
-                  {/* Popovers above composer: + Menu, Stickers, Emoji (Hover-to-open + click-safe!) */}
+                  {/* Popovers above composer: + Menu, Stickers, Emoji (Reliable click-to-toggle!) */}
                   {plusMenuOpen && (
-                    <div
-                      onMouseEnter={() => cancelCloseHoverMenu('plus')}
-                      onMouseLeave={() => scheduleCloseHoverMenu('plus')}
-                      className="axiom-panel absolute bottom-16 left-4 z-30 w-52 space-y-0.5 bg-surface p-1.5"
-                    >
+                    <div className="axiom-panel absolute bottom-16 left-4 z-30 w-52 space-y-0.5 bg-surface p-1.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -3765,13 +3766,16 @@ export function RoomsHub() {
                   )}
 
                   {stickerMenuOpen && (
-                    <div
-                      onMouseEnter={() => cancelCloseHoverMenu('sticker')}
-                      onMouseLeave={() => scheduleCloseHoverMenu('sticker')}
-                      className="axiom-panel absolute bottom-16 right-4 z-30 w-72 bg-surface p-3"
-                    >
-                      <div className="mb-2 text-[11.5px] font-bold text-primary">
-                        {translate(language, 'rooms.quickReactions')}
+                    <div className="axiom-panel absolute bottom-16 right-4 z-30 w-72 bg-surface p-3">
+                      <div className="mb-2 flex items-center justify-between text-[11.5px] font-bold text-primary">
+                        <span>{translate(language, 'rooms.quickReactions')}</span>
+                        <button
+                          type="button"
+                          onClick={() => setStickerMenuOpen(false)}
+                          className="rounded p-0.5 text-muted hover:text-primary"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                       <div className="grid grid-cols-2 gap-1.5">
                         {STUDY_STICKERS.map((st) => (
@@ -3789,11 +3793,7 @@ export function RoomsHub() {
                   )}
 
                   {emojiMenuOpen && (
-                    <div
-                      onMouseEnter={() => cancelCloseHoverMenu('emoji')}
-                      onMouseLeave={() => scheduleCloseHoverMenu('emoji')}
-                      className="axiom-panel absolute bottom-16 right-4 z-30 grid grid-cols-6 gap-1 bg-surface p-2.5"
-                    >
+                    <div className="axiom-panel absolute bottom-16 right-4 z-30 grid grid-cols-6 gap-1 bg-surface p-2.5">
                       {QUICK_EMOJIS.map((em) => (
                         <button
                           key={em}
@@ -3838,15 +3838,17 @@ export function RoomsHub() {
                   >
                     <button
                       type="button"
-                      onMouseEnter={() => openHoverMenu('plus')}
-                      onMouseLeave={() => scheduleCloseHoverMenu('plus')}
                       onClick={() => {
                         setPlusMenuOpen((o) => !o);
                         setEmojiMenuOpen(false);
                         setStickerMenuOpen(false);
                       }}
                       title="Attach photo or workspace card"
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface text-secondary shadow-2xs transition-colors hover:bg-[var(--accent-cobalt-soft)] hover:text-[var(--accent-cobalt)]"
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full shadow-2xs transition-colors ${
+                        plusMenuOpen
+                          ? 'bg-[var(--accent-cobalt)] text-white'
+                          : 'bg-surface text-secondary hover:bg-[var(--accent-cobalt-soft)] hover:text-[var(--accent-cobalt)]'
+                      }`}
                     >
                       <Plus className="h-4 w-4" />
                     </button>
@@ -3927,37 +3929,37 @@ export function RoomsHub() {
                       </div>
                       <button
                         type="button"
-                        onMouseEnter={() => {
+                        onClick={() => {
                           setImageHoverOpen(false);
                           setFileHoverOpen(false);
-                          openHoverMenu('sticker');
-                        }}
-                        onMouseLeave={() => scheduleCloseHoverMenu('sticker')}
-                        onClick={() => {
                           setStickerMenuOpen((o) => !o);
                           setEmojiMenuOpen(false);
                           setPlusMenuOpen(false);
                         }}
                         title={translate(language, 'rooms.studyStickers')}
-                        className="rounded-lg p-1.5 text-secondary transition-all duration-150 hover:bg-[var(--accent-cobalt-soft)] hover:text-[var(--accent-cobalt)] active:scale-95"
+                        className={`rounded-lg p-1.5 transition-all duration-150 active:scale-95 ${
+                          stickerMenuOpen
+                            ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                            : 'text-secondary hover:bg-[var(--accent-cobalt-soft)] hover:text-[var(--accent-cobalt)]'
+                        }`}
                       >
                         <Sticker className="h-4 w-4" />
                       </button>
                       <button
                         type="button"
-                        onMouseEnter={() => {
+                        onClick={() => {
                           setImageHoverOpen(false);
                           setFileHoverOpen(false);
-                          openHoverMenu('emoji');
-                        }}
-                        onMouseLeave={() => scheduleCloseHoverMenu('emoji')}
-                        onClick={() => {
                           setEmojiMenuOpen((o) => !o);
                           setStickerMenuOpen(false);
                           setPlusMenuOpen(false);
                         }}
                         title={translate(language, 'rooms.emoji')}
-                        className="rounded-lg p-1.5 text-secondary transition-all duration-150 hover:bg-[var(--accent-cobalt-soft)] hover:text-[var(--accent-cobalt)] active:scale-95"
+                        className={`rounded-lg p-1.5 transition-all duration-150 active:scale-95 ${
+                          emojiMenuOpen
+                            ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                            : 'text-secondary hover:bg-[var(--accent-cobalt-soft)] hover:text-[var(--accent-cobalt)]'
+                        }`}
                       >
                         <Smile className="h-4 w-4" />
                       </button>
@@ -3978,9 +3980,21 @@ export function RoomsHub() {
                 </div>
               </div>
 
-              {/* Optional Right Info Panel (Friend Profile or Room Info) */}
+              {/* Right Info & Members Drawer (Works reliably at ALL viewports!) */}
               {infoPanelOpen && (
-                <aside className="hidden w-64 shrink-0 flex-col border-l border-subtle bg-canvas/55 p-4 lg:flex">
+                <aside className="absolute inset-y-0 right-0 z-30 flex w-64 shrink-0 flex-col overflow-y-auto border-l border-subtle bg-surface p-4 shadow-xl md:static md:z-auto md:bg-canvas/55 md:shadow-none">
+                  <div className="mb-3 flex items-center justify-between md:hidden">
+                    <span className="font-display text-[13px] font-bold text-primary">
+                      {activeConversation.type === 'dm' ? 'Profile' : 'Room Members'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setInfoPanelOpen(false)}
+                      className="rounded p-1 text-muted hover:text-primary"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
                   {activeConversation.type === 'dm' ? (
                     (() => {
                       const other = getDmOther(activeConversation);

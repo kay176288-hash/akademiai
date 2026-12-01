@@ -1,3 +1,4 @@
+import { motion } from 'framer-motion';
 import {
   Award,
   BookMarked,
@@ -50,18 +51,29 @@ export function CampusSidebar() {
 
   const renderNavButton = (item: NavItem) => {
     const Icon = item.icon;
-    const active = activeRoute === item.id;
+    const active =
+      activeRoute === item.id ||
+      (item.id === 'rooms' &&
+        (activeRoute === 'community' || activeRoute === 'feed' || activeRoute === 'chat'));
     return (
       <button
+        type="button"
         key={item.id}
         onClick={() => navigate(item.id)}
-        className={`flex w-full items-center justify-between gap-2.5 rounded-[10px] px-3 py-2.5 text-[13.5px] transition-all duration-150 ${
+        className={`relative flex w-full items-center justify-between gap-2.5 rounded-[10px] px-3 py-2.5 text-[13.5px] transition-colors duration-150 ${
           active
-            ? 'bg-[var(--sidebar-active)] font-semibold text-white shadow-xs ring-1 ring-white/15'
-            : 'font-medium text-[var(--sidebar-ink)] hover:translate-x-0.5 hover:bg-[var(--sidebar-hover)] hover:text-white'
+            ? 'font-semibold text-white'
+            : 'font-medium text-[var(--sidebar-ink)] hover:bg-[var(--sidebar-hover)] hover:text-white'
         }`}
       >
-        <span className="flex min-w-0 items-center gap-3">
+        {active && (
+          <motion.span
+            layoutId="akademiai-sidebar-active-pill"
+            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+            className="absolute inset-0 rounded-[10px] bg-[var(--sidebar-active)] shadow-xs ring-1 ring-white/15"
+          />
+        )}
+        <span className="relative z-10 flex min-w-0 items-center gap-3">
           <Icon className={`h-[17px] w-[17px] shrink-0 ${active ? 'text-white' : 'opacity-75'}`} />
           <span className="truncate">{item.label}</span>
         </span>

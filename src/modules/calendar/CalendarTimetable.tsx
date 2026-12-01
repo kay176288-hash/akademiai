@@ -1,11 +1,13 @@
 import {
   Calendar as CalendarIcon,
   CalendarPlus,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   GraduationCap,
+  Pencil,
   Plus,
   Trash2,
   X,
@@ -27,12 +29,36 @@ import { getTodayWeekday, SUBJECT_COLOR_STYLES } from '../../utils/subjectColors
 
 const ALL_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const WEEKDAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+const WEEK_START_HOUR = 7;
+const WEEK_END_HOUR = 22;
+const WEEK_HOURS = Array.from(
+  { length: WEEK_END_HOUR - WEEK_START_HOUR + 1 },
+  (_, i) => WEEK_START_HOUR + i
+);
+const HOUR_ROW_PX = 56;
+
+const SWATCH_OPTIONS: Array<{ id: SubjectColor; label: string; hex: string }> = [
+  { id: 'cobalt', label: 'Blue', hex: '#3B5BDB' },
+  { id: 'emerald', label: 'Green', hex: '#0F9F6E' },
+  { id: 'amber', label: 'Amber', hex: '#D98A0E' },
+  { id: 'orange', label: 'Orange', hex: '#EA6A25' },
+  { id: 'slate', label: 'Slate', hex: '#64748B' },
+];
+
+function parseTimeToMinutes(hhmm: string | undefined, fallbackMin: number): number {
+  if (!hhmm || !hhmm.includes(':')) return fallbackMin;
+  const [h, m] = hhmm.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return fallbackMin;
+  return h * 60 + m;
+}
 
 interface UnifiedEntry {
   id: string;
   source: 'event' | 'task';
   title: string;
   date: string;
+  startTime?: string;
+  endTime?: string;
   timeLabel: string;
   category: EventCategory;
   completed?: boolean;
@@ -73,13 +99,31 @@ export function CalendarTimetable() {
   const [cursorDate, setCursorDate] = useState(() => new Date());
   const [selectedYmd, setSelectedYmd] = useState(today);
 
-  // Modals
+  // Modals (supports both creating & editing existing events)
   const [eventModalOpen, setEventModalOpen] = useState(false);
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [slotModalOpen, setSlotModalOpen] = useState(false);
+
+  // Close open modals on Escape
+  useEffect(() => {
+    if (!eventModalOpen && !slotModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEventModalOpen(false);
+        setEditingEventId(null);
+        setSlotModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [eventModalOpen, slotModalOpen]);
 
   // Consume "+ New -> New Calendar Event" quick action from Top Bar
   useEffect(() => {
     if (pendingQuickAction === 'new_event') {
+      setEditingEventId(null);
+      setEvTitle('');
+      setEvNotes('');
       setEventModalOpen(true);
       clearPendingQuickAction();
     }
@@ -93,6 +137,7 @@ export function CalendarTimetable() {
   const [evEnd, setEvEnd] = useState('10:30');
   const [evNotes, setEvNotes] = useState('');
   const [evSubjectId, setEvSubjectId] = useState('');
+  const [evCompleted, setEvCompleted] = useState(false);
 
   // Timetable slot form
   const [slotDay, setSlotDay] = useState<DayOfWeek>('Mon');
@@ -102,12 +147,49 @@ export function CalendarTimetable() {
   const [slotRoom, setSlotRoom] = useState('');
   const [slotColor, setSlotColor] = useState<SubjectColor>('cobalt');
 
+  const openNewEventAt = (dateYmd: string, startHour?: number) => {
+    setEditingEventId(null);
+    setEvTitle('');
+    setEvNotes('');
+    setEvCategory('exam');
+    setEvSubjectId('');
+    setEvCompleted(false);
+    setEvDate(dateYmd);
+    if (typeof startHour === 'number') {
+      const sh = String(Math.max(0, Math.min(23, startHour))).padStart(2, '0');
+      const eh = String(Math.max(0, Math.min(23, startHour + 1))).padStart(2, '0');
+      setEvStart(`${sh}:00`);
+      setEvEnd(`${eh}:00`);
+    } else {
+      setEvStart('09:00');
+      setEvEnd('10:00');
+    }
+    setEventModalOpen(true);
+  };
+
+  const openEditEvent = (eventId: string) => {
+    const found = events.find((e) => e.id === eventId);
+    if (!found) return;
+    setEditingEventId(found.id);
+    setEvTitle(found.title);
+    setEvCategory(found.category);
+    setEvDate(found.date);
+    setEvStart(found.startTime || '09:00');
+    setEvEnd(found.endTime || '10:00');
+    setEvNotes(found.notes || '');
+    setEvSubjectId(found.subjectId || '');
+    setEvCompleted(Boolean(found.completed));
+    setEventModalOpen(true);
+  };
+
   const unifiedEntries = useMemo<UnifiedEntry[]>(() => {
     const fromEvents: UnifiedEntry[] = events.map((e) => ({
       id: `ev_${e.id}`,
       source: 'event',
       title: e.title,
       date: e.date,
+      startTime: e.startTime,
+      endTime: e.endTime,
       timeLabel: `${e.startTime}–${e.endTime}`,
       category: e.category,
       completed: e.completed,
@@ -222,21 +304,36 @@ export function CalendarTimetable() {
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authUid || !evTitle.trim()) return;
-    await addCalendarEvent(authUid, {
-      title: evTitle.trim(),
-      category: evCategory,
-      date: evDate,
-      startTime: evStart,
-      endTime: evEnd,
-      subjectId: evSubjectId || null,
-      linkedUniversityId: null,
-      notes: evNotes.trim(),
-      completed: false,
-    });
+    if (editingEventId) {
+      await updateCalendarEvent(authUid, editingEventId, {
+        title: evTitle.trim(),
+        category: evCategory,
+        date: evDate,
+        startTime: evStart,
+        endTime: evEnd,
+        subjectId: evSubjectId || null,
+        notes: evNotes.trim(),
+        completed: evCompleted,
+      });
+      pushToast({ title: 'Event updated', tone: 'success' });
+    } else {
+      await addCalendarEvent(authUid, {
+        title: evTitle.trim(),
+        category: evCategory,
+        date: evDate,
+        startTime: evStart,
+        endTime: evEnd,
+        subjectId: evSubjectId || null,
+        linkedUniversityId: null,
+        notes: evNotes.trim(),
+        completed: false,
+      });
+      pushToast({ title: 'Event scheduled', tone: 'success' });
+    }
+    setEditingEventId(null);
     setEvTitle('');
     setEvNotes('');
     setEventModalOpen(false);
-    pushToast({ title: 'Event scheduled', tone: 'success' });
   };
 
   const handleSaveSlot = async (e: React.FormEvent) => {
@@ -503,11 +600,19 @@ export function CalendarTimetable() {
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="min-w-[165px] text-center font-display text-[15.5px] font-bold text-primary">
-              {cursorDate.toLocaleDateString(getLanguageSpec(language).speechLocale, {
-                month: 'long',
-                year: 'numeric',
-              })}
+            <span className="min-w-[180px] text-center font-display text-[15.5px] font-bold text-primary">
+              {view === 'week' && weekDays.length === 7
+                ? `${weekDays[0].date.toLocaleDateString(getLanguageSpec(language).speechLocale, {
+                    month: 'short',
+                    day: 'numeric',
+                  })} – ${weekDays[6].date.toLocaleDateString(
+                    getLanguageSpec(language).speechLocale,
+                    { month: 'short', day: 'numeric', year: 'numeric' }
+                  )}`
+                : cursorDate.toLocaleDateString(getLanguageSpec(language).speechLocale, {
+                    month: 'long',
+                    year: 'numeric',
+                  })}
             </span>
             <button
               onClick={() =>
@@ -670,6 +775,16 @@ export function CalendarTimetable() {
                         </div>
                       </div>
                       <div className="flex items-center gap-1">
+                        {it.rawEventId && (
+                          <button
+                            type="button"
+                            onClick={() => openEditEvent(it.rawEventId!)}
+                            className="rounded p-1 text-muted hover:text-[var(--accent-cobalt)]"
+                            title="Edit event"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <a
                           href={buildGoogleCalendarUrl({
                             title: it.title,
@@ -747,86 +862,260 @@ export function CalendarTimetable() {
       )}
 
       {/* ================================================================
-          VIEW 3: CLEAN 7-DAY WEEK VIEW
+          VIEW 3: GOOGLE-CALENDAR-GRADE HOURLY WEEK TIME-GRID (07:00–22:00)
          ================================================================ */}
-      {view === 'week' && (
-        <div className="grid gap-3 md:grid-cols-7">
-          {weekDays.map((day) => {
-            const items = entriesByDate.get(day.ymd) ?? [];
-            const dayClasses = timetable
-              .filter((s) => s.dayOfWeek === day.dayLabel)
-              .sort((a, b) => a.startTime.localeCompare(b.startTime));
-            const isToday = day.ymd === today;
+      {view === 'week' && (() => {
+        const now = new Date();
+        const nowMinutes = now.getHours() * 60 + now.getMinutes();
+        const startMin = WEEK_START_HOUR * 60;
+        const endMin = (WEEK_END_HOUR + 1) * 60;
+        const nowOffsetPx =
+          nowMinutes >= startMin && nowMinutes <= endMin
+            ? ((nowMinutes - startMin) / 60) * HOUR_ROW_PX
+            : null;
+        const totalGridPx = WEEK_HOURS.length * HOUR_ROW_PX;
+        const anyAllDayTasks = weekDays.some((d) =>
+          (entriesByDate.get(d.ymd) ?? []).some((it) => it.source === 'task')
+        );
 
-            return (
-              <div
-                key={day.ymd}
-                className={`axiom-card flex min-h-[380px] flex-col p-3 ${
-                  isToday ? 'ring-2 ring-[var(--accent-cobalt)]' : ''
-                }`}
-              >
-                <div className="mb-3 flex items-center justify-between border-b border-subtle pb-2">
-                  <div>
-                    <div className="text-[11px] font-semibold text-muted">{day.dayLabel}</div>
-                    <div className="font-display text-[17px] font-extrabold text-primary">
-                      {day.date.getDate()}
-                    </div>
+        return (
+          <div className="axiom-card overflow-hidden">
+            <div className="overflow-x-auto">
+              <div className="min-w-[760px]">
+                {/* Sticky Day Column Headers */}
+                <div className="grid grid-cols-[64px_repeat(7,minmax(0,1fr))] border-b border-subtle bg-elevated/60">
+                  <div className="flex items-center justify-center border-r border-subtle px-2 py-3 font-mono text-[10px] font-semibold uppercase text-muted">
+                    Time
                   </div>
-                  <button
-                    onClick={() => {
-                      setEvDate(day.ymd);
-                      setEventModalOpen(true);
-                    }}
-                    className="rounded-lg bg-elevated p-1 text-secondary hover:text-primary"
-                    title="Add event"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
+                  {weekDays.map((day) => {
+                    const isToday = day.ymd === today;
+                    return (
+                      <div
+                        key={day.ymd}
+                        className={`flex items-center justify-between border-r border-subtle px-2.5 py-2.5 last:border-r-0 ${
+                          isToday ? 'bg-[var(--accent-cobalt-soft)]/55' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`text-[11px] font-semibold uppercase ${
+                              isToday ? 'text-[var(--accent-cobalt)]' : 'text-muted'
+                            }`}
+                          >
+                            {day.date.toLocaleDateString(getLanguageSpec(language).speechLocale, {
+                              weekday: 'short',
+                            })}
+                          </span>
+                          <span
+                            className={`flex h-7 w-7 items-center justify-center rounded-full font-display text-[13.5px] font-extrabold tabular-nums ${
+                              isToday
+                                ? 'bg-[var(--accent-cobalt)] text-white shadow-xs'
+                                : 'text-primary'
+                            }`}
+                          >
+                            {day.date.getDate()}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openNewEventAt(day.ymd)}
+                          className="rounded-md p-1 text-muted transition-colors hover:bg-surface hover:text-[var(--accent-cobalt)]"
+                          title="Schedule event on this day"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
-                <div className="flex-1 space-y-2">
-                  {items.map((it) => (
-                    <div
-                      key={it.id}
-                      className={`rounded-lg px-2.5 py-2 text-[11.5px] ${categoryPillClass(
-                        it.category
-                      )}`}
-                    >
-                      <div className="font-mono text-[9.5px] opacity-80">{it.timeLabel}</div>
-                      <div className={`mt-0.5 font-semibold ${it.completed ? 'line-through' : ''}`}>
-                        {it.title}
-                      </div>
+                {/* All-Day / Task Deadlines Strip */}
+                {anyAllDayTasks && (
+                  <div className="grid grid-cols-[64px_repeat(7,minmax(0,1fr))] border-b border-subtle bg-canvas/55">
+                    <div className="flex items-center justify-center border-r border-subtle px-1 py-2 font-mono text-[9.5px] font-semibold uppercase text-muted">
+                      Tasks
                     </div>
-                  ))}
-                  {dayClasses.map((cls) => (
-                    <div
-                      key={cls.id}
-                      className={`rounded-lg border border-subtle border-l-[3px] px-2 py-1.5 ${SOFT_CELL_TINT[cls.color]}`}
-                    >
-                      <div className="font-mono text-[9.5px] text-muted">{cls.startTime}</div>
-                      <div className="truncate text-[11.5px] font-semibold text-primary">
-                        {cls.subjectName}
-                      </div>
+                    {weekDays.map((day) => {
+                      const dayTasks = (entriesByDate.get(day.ymd) ?? []).filter(
+                        (it) => it.source === 'task'
+                      );
+                      return (
+                        <div
+                          key={day.ymd}
+                          className="space-y-1 border-r border-subtle p-1.5 last:border-r-0"
+                        >
+                          {dayTasks.map((tk) => (
+                            <div
+                              key={tk.id}
+                              className={`truncate rounded-md px-2 py-0.5 text-[10.5px] font-semibold ${categoryPillClass(
+                                tk.category
+                              )} ${tk.completed ? 'line-through opacity-60' : ''}`}
+                              title={tk.title}
+                            >
+                              {tk.title}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Scrollable Hourly Timeline Grid */}
+                <div className="max-h-[640px] overflow-y-auto">
+                  <div
+                    className="relative grid grid-cols-[64px_repeat(7,minmax(0,1fr))]"
+                    style={{ height: totalGridPx }}
+                  >
+                    {/* Left Hourly Axis Gutter */}
+                    <div className="relative border-r border-subtle bg-canvas/35">
+                      {WEEK_HOURS.map((hr) => (
+                        <div
+                          key={hr}
+                          style={{ height: HOUR_ROW_PX }}
+                          className="relative border-b border-subtle/60 pr-2 text-right"
+                        >
+                          <span className="relative -top-2 font-mono text-[10.5px] font-medium text-muted tabular-nums">
+                            {String(hr).padStart(2, '0')}:00
+                          </span>
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                  {items.length === 0 && dayClasses.length === 0 && (
-                    <div className="py-10 text-center text-[11.5px] text-muted">Free</div>
-                  )}
+
+                    {/* 7 Interactive Day Columns */}
+                    {weekDays.map((day) => {
+                      const isToday = day.ymd === today;
+                      const dayEvents = (entriesByDate.get(day.ymd) ?? []).filter(
+                        (it) => it.source === 'event'
+                      );
+                      const dayClasses = timetable.filter((s) => s.dayOfWeek === day.dayLabel);
+
+                      return (
+                        <div
+                          key={day.ymd}
+                          className={`relative border-r border-subtle last:border-r-0 ${
+                            isToday ? 'bg-[var(--accent-cobalt-soft)]/15' : ''
+                          }`}
+                        >
+                          {/* Clickable Hour Slots */}
+                          {WEEK_HOURS.map((hr) => (
+                            <button
+                              key={hr}
+                              type="button"
+                              onClick={() => openNewEventAt(day.ymd, hr)}
+                              style={{ height: HOUR_ROW_PX }}
+                              className="group block w-full border-b border-subtle/60 text-left transition-colors hover:bg-[var(--accent-cobalt-soft)]/35"
+                              title={`Click to add event at ${String(hr).padStart(2, '0')}:00`}
+                            >
+                              <span className="ml-1.5 mt-1 hidden rounded bg-[var(--accent-cobalt)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white group-hover:inline-block">
+                                + {String(hr).padStart(2, '0')}:00
+                              </span>
+                            </button>
+                          ))}
+
+                          {/* Live Current-Time Indicator Line */}
+                          {isToday && nowOffsetPx !== null && (
+                            <div
+                              style={{ top: nowOffsetPx }}
+                              className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+                            >
+                              <span className="-ml-1.5 h-2.5 w-2.5 rounded-full bg-[var(--accent-rose)] shadow-xs" />
+                              <div className="h-[2px] flex-1 bg-[var(--accent-rose)]" />
+                            </div>
+                          )}
+
+                          {/* Recurring Class Blocks */}
+                          {dayClasses.map((cls) => {
+                            const sMin = parseTimeToMinutes(cls.startTime, 9 * 60);
+                            const eMin = Math.max(sMin + 35, parseTimeToMinutes(cls.endTime, sMin + 50));
+                            const topPx = Math.max(0, ((sMin - startMin) / 60) * HOUR_ROW_PX);
+                            const heightPx = Math.max(30, ((eMin - sMin) / 60) * HOUR_ROW_PX - 3);
+                            return (
+                              <div
+                                key={cls.id}
+                                style={{ top: topPx + 1, height: heightPx }}
+                                onClick={(e) => e.stopPropagation()}
+                                className={`absolute inset-x-1 z-10 overflow-hidden rounded-lg border border-subtle border-l-[3px] px-2 py-1 shadow-2xs transition-shadow hover:z-20 hover:shadow-md ${SOFT_CELL_TINT[cls.color]}`}
+                                title={`${cls.subjectName} (${cls.startTime}–${cls.endTime})${
+                                  cls.roomOrLink ? ` · ${cls.roomOrLink}` : ''
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1 font-mono text-[9.5px] text-secondary tabular-nums">
+                                  <span className="truncate">
+                                    {cls.startTime}–{cls.endTime}
+                                  </span>
+                                </div>
+                                <div className="truncate text-[11.5px] font-bold leading-tight text-primary">
+                                  {cls.subjectName}
+                                </div>
+                                {cls.roomOrLink && heightPx >= 46 && (
+                                  <div className="truncate text-[10px] text-secondary">
+                                    {cls.roomOrLink}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+
+                          {/* Scheduled Calendar Event Blocks (Click to Edit / Complete / Delete!) */}
+                          {dayEvents.map((ev) => {
+                            const sMin = parseTimeToMinutes(ev.startTime, 10 * 60);
+                            const eMin = Math.max(sMin + 35, parseTimeToMinutes(ev.endTime, sMin + 60));
+                            const topPx = Math.max(0, ((sMin - startMin) / 60) * HOUR_ROW_PX);
+                            const heightPx = Math.max(32, ((eMin - sMin) / 60) * HOUR_ROW_PX - 3);
+                            return (
+                              <button
+                                key={ev.id}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (ev.rawEventId) openEditEvent(ev.rawEventId);
+                                }}
+                                style={{ top: topPx + 1, height: heightPx }}
+                                className={`absolute inset-x-1 z-10 overflow-hidden rounded-lg border border-black/10 px-2 py-1 text-left shadow-xs transition-all hover:z-30 hover:ring-2 hover:ring-[var(--accent-cobalt)] ${categoryPillClass(
+                                  ev.category
+                                )} ${ev.completed ? 'opacity-65' : ''}`}
+                                title={`Click to edit: ${ev.title} (${ev.timeLabel})`}
+                              >
+                                <div className="font-mono text-[9.5px] font-semibold opacity-85 tabular-nums">
+                                  {ev.timeLabel}
+                                </div>
+                                <div
+                                  className={`truncate text-[11.5px] font-bold leading-tight ${
+                                    ev.completed ? 'line-through' : ''
+                                  }`}
+                                >
+                                  {ev.title}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Subtle Sync Summary */}
-      <div className="flex items-center gap-2 text-[11.5px] text-muted">
-        <GraduationCap className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-        <span>
-          Synced with {timetable.length} recurring classes, {events.length} events, and{' '}
-          {tasks.filter((t) => t.dueDate).length} task deadlines.
-        </span>
-      </div>
+      {(() => {
+        const dueTaskCount = tasks.filter((t) => t.dueDate).length;
+        return (
+          <div className="flex items-center gap-2 text-[11.5px] text-muted">
+            <GraduationCap className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+            <span>
+              Synced with {timetable.length} recurring{' '}
+              {timetable.length === 1 ? 'class' : 'classes'}, {events.length}{' '}
+              {events.length === 1 ? 'event' : 'events'}, and {dueTaskCount} task{' '}
+              {dueTaskCount === 1 ? 'deadline' : 'deadlines'}.
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Add Event Modal */}
       {eventModalOpen && (
@@ -840,8 +1129,16 @@ export function CalendarTimetable() {
             className="axiom-panel w-full max-w-md space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-[16px] font-bold text-primary">Schedule Event</h3>
-              <button type="button" onClick={() => setEventModalOpen(false)}>
+              <h3 className="font-display text-[16px] font-bold text-primary">
+                {editingEventId ? 'Edit Event' : 'Schedule Event'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEventModalOpen(false);
+                  setEditingEventId(null);
+                }}
+              >
                 <X className="h-4 w-4 text-secondary" />
               </button>
             </div>
@@ -936,20 +1233,56 @@ export function CalendarTimetable() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEventModalOpen(false)}
-                className="rounded-[9px] border border-subtle px-3.5 py-2 text-[12.5px] text-secondary"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-[9px] bg-[var(--accent-cobalt)] px-4 py-2 text-[12.5px] font-semibold text-white"
-              >
-                Save Event
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              {editingEventId && authUid ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEvCompleted((c) => !c)}
+                    className={`inline-flex items-center gap-1 rounded-[9px] border px-2.5 py-1.5 text-[12px] font-semibold transition-colors ${
+                      evCompleted
+                        ? 'border-[var(--accent-emerald)] bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
+                        : 'border-subtle bg-canvas text-secondary hover:text-primary'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{evCompleted ? 'Completed' : 'Mark Done'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await deleteCalendarEvent(authUid, editingEventId);
+                      setEditingEventId(null);
+                      setEventModalOpen(false);
+                      pushToast({ title: 'Event deleted', tone: 'info' });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-[9px] border border-[var(--accent-rose)]/35 bg-[var(--accent-rose-soft)] px-2.5 py-1.5 text-[12px] font-semibold text-[var(--accent-rose)] hover:opacity-90"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Delete</span>
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEventModalOpen(false);
+                    setEditingEventId(null);
+                  }}
+                  className="rounded-[9px] border border-subtle px-3.5 py-2 text-[12.5px] text-secondary hover:bg-elevated"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-[9px] bg-[var(--accent-cobalt)] px-4 py-2 text-[12.5px] font-semibold text-white hover:opacity-95"
+                >
+                  {editingEventId ? 'Save Changes' : 'Save Event'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -1040,18 +1373,28 @@ export function CalendarTimetable() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[12px] font-semibold text-primary">Color</label>
-                  <select
-                    value={slotColor}
-                    onChange={(e) => setSlotColor(e.target.value as SubjectColor)}
-                    className="w-full rounded-[9px] border border-subtle bg-canvas px-2.5 py-2 text-[12.5px] text-primary"
-                  >
-                    <option value="cobalt">Blue</option>
-                    <option value="emerald">Green</option>
-                    <option value="amber">Amber</option>
-                    <option value="orange">Orange</option>
-                    <option value="slate">Neutral</option>
-                  </select>
+                  <label className="mb-1.5 block text-[12px] font-semibold text-primary">Color</label>
+                  <div className="flex items-center gap-2 py-1">
+                    {SWATCH_OPTIONS.map((sw) => {
+                      const active = slotColor === sw.id;
+                      return (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          onClick={() => setSlotColor(sw.id)}
+                          title={sw.label}
+                          style={{ backgroundColor: sw.hex }}
+                          className={`flex h-7 w-7 items-center justify-center rounded-full transition-transform ${
+                            active
+                              ? 'scale-110 ring-2 ring-[var(--ink-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+                              : 'opacity-80 hover:scale-105 hover:opacity-100'
+                          }`}
+                        >
+                          {active && <Check className="h-3.5 w-3.5 text-white" strokeWidth={3} />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>

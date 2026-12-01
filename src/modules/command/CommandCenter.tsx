@@ -1,4 +1,6 @@
+import { motion } from 'framer-motion';
 import {
+  ArrowRight,
   BookMarked,
   BookOpen,
   CalendarClock,
@@ -10,8 +12,11 @@ import {
   Clock,
   FileText,
   Flag,
+  Flame,
   FolderKanban,
+  Layers,
   MessageSquare,
+  Pencil,
   Plus,
   Sparkles,
   Trash2,
@@ -50,21 +55,38 @@ function getIsoWeekNumber(date: Date): number {
 
 function stripMarkdownPreview(md: string): string {
   return md
+    .replace(/\$\$[\s\S]*?\$\$/g, ' [formula] ')
+    .replace(/\$[^$\n]+\$/g, ' ')
+    .replace(/^\|.*\|$/gm, ' ')
     .replace(/^#+\s*/gm, '')
-    .replace(/[*_`~>#-]/g, ' ')
+    .replace(/[*_`~>#|-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function formatHumanDueDate(ymd: string, todayYmd: string, locale: string): string {
+  if (ymd === todayYmd) return 'Today';
+  const [ty, tm, td] = todayYmd.split('-').map(Number);
+  const tDate = new Date(ty, (tm || 1) - 1, td || 1, 12, 0, 0);
+  const [y, m, d] = ymd.split('-').map(Number);
+  const target = new Date(y, (m || 1) - 1, d || 1, 12, 0, 0);
+  const diffDays = Math.round((target.getTime() - tDate.getTime()) / 86_400_000);
+  if (diffDays === 1) return 'Tomorrow';
+  if (diffDays === -1) return 'Yesterday';
+  return target.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
 }
 
 export function CommandCenter() {
   const {
     authUid,
+    userProfile,
     language,
     subjects,
     notes,
     tasks,
     events,
     timetable,
+    studios,
     myProjects,
     chatRooms,
     posts,
@@ -73,6 +95,7 @@ export function CommandCenter() {
     setActiveNoteId,
     setActiveSubjectFilterId,
     setActiveChatId,
+    setActiveStudioId,
     pendingQuickAction,
     clearPendingQuickAction,
     pushToast,
@@ -81,14 +104,18 @@ export function CommandCenter() {
   const tasksCardRef = useRef<HTMLDivElement>(null);
 
   const today = todayYMD();
+  const locale = getLanguageSpec(language).speechLocale;
 
-  // To-Do Task card tabs & quick-add state
+  // To-Do Task card tabs, quick-add & inline-edit state
   const [taskTab, setTaskTab] = useState<'all' | TaskStatus>('all');
   const [addingTask, setAddingTask] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>('medium');
   const [newTaskDue, setNewTaskDue] = useState('');
   const [newTaskSubjectId, setNewTaskSubjectId] = useState('');
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editTaskTitle, setEditTaskTitle] = useState('');
+  const [editTaskDue, setEditTaskDue] = useState('');
 
   // Interactive My Planner 7-day strip state
   const [plannerWeekOffset, setPlannerWeekOffset] = useState(0);
@@ -235,6 +262,42 @@ export function CommandCenter() {
     await updateTask(authUid, id, { status: next });
   };
 
+  const handleSaveTaskEdit = async (taskId: string) => {
+    if (!authUid) return;
+    const clean = editTaskTitle.trim();
+    if (clean) {
+      await updateTask(authUid, taskId, {
+        title: clean,
+        dueDate: editTaskDue || null,
+      });
+    }
+    setEditingTaskId(null);
+  };
+
+  // RevisionDojo-style live mastery & resume target
+  const studyMomentum = useMemo(() => {
+    const allCards = studios.flatMap((s) => s.flashcards || []);
+    const mastered = allCards.filter((c) => c.mastery === 'mastered').length;
+    const masteryPct = allCards.length > 0 ? Math.round((mastered / allCards.length) * 100) : 0;
+    const latestStudio = studios[0] ?? null;
+    const latestNote = notes[0] ?? null;
+    return {
+      totalCards: allCards.length,
+      masteredCards: mastered,
+      masteryPct,
+      streak: Math.max(1, userProfile?.streakDays || 1),
+      latestStudio,
+      latestNote,
+    };
+  }, [studios, notes, userProfile?.streakDays]);
+
+  const greetingText = useMemo(() => {
+    const hr = new Date().getHours();
+    const first = (userProfile?.name || '').trim().split(/\s+/)[0];
+    const part = hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
+    return first ? `${part}, ${first}` : part;
+  }, [userProfile?.name]);
+
   const overviewStats = [
     {
       label: translate(language, 'dashboard.openTasks'),
@@ -274,48 +337,114 @@ export function CommandCenter() {
   ];
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-6 px-5 py-6 pb-14 sm:px-7">
-      {/* Page Title Bar (Calm & Minimal like Reference) */}
+    <div className="mx-auto max-w-[1440px] space-y-6 px-4 py-6 pb-14 sm:px-7">
+      {/* Page Title Bar + Study Momentum Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-display text-[24px] font-bold tracking-tight text-primary">
-          {translate(language, 'nav.dashboard')}
-        </h1>
-        <button
-          onClick={() => openAiDrawer()}
-          className="flex items-center gap-1.5 rounded-[10px] bg-[var(--accent-cobalt)] px-3.5 py-1.5 text-[12.5px] font-semibold text-white shadow-xs transition-opacity hover:opacity-95"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>{translate(language, 'nav.copilot')}</span>
-        </button>
+        <div>
+          <h1 className="font-display text-[24px] font-extrabold tracking-tight text-primary">
+            {greetingText}
+          </h1>
+          <p className="mt-0.5 text-[13px] text-secondary">
+            {new Date().toLocaleDateString(locale, {
+              weekday: 'long',
+              month: 'long',
+              day: 'numeric',
+            })}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-subtle bg-surface px-3 py-1.5 text-[12px] font-semibold text-primary shadow-2xs">
+            <Flame className="h-3.5 w-3.5 text-[var(--accent-orange)]" />
+            <span className="tabular-nums">{studyMomentum.streak}d streak</span>
+          </div>
+
+          {studyMomentum.totalCards > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (studyMomentum.latestStudio) setActiveStudioId(studyMomentum.latestStudio.id);
+                navigate('studio');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-subtle bg-surface px-3 py-1.5 text-[12px] font-semibold text-primary shadow-2xs transition-colors hover:border-[var(--accent-emerald)] hover:text-[var(--accent-emerald)]"
+            >
+              <Layers className="h-3.5 w-3.5 text-[var(--accent-emerald)]" />
+              <span className="tabular-nums">
+                {studyMomentum.masteryPct}% mastery ({studyMomentum.masteredCards}/{studyMomentum.totalCards})
+              </span>
+            </button>
+          )}
+
+          {studyMomentum.latestStudio ? (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveStudioId(studyMomentum.latestStudio!.id);
+                navigate('studio');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--accent-cobalt)]/35 bg-[var(--accent-cobalt-soft)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--accent-cobalt)] transition-all hover:bg-[var(--accent-cobalt)] hover:text-white active:scale-95"
+            >
+              <span data-no-translate="true" className="max-w-[160px] truncate">
+                Resume {studyMomentum.latestStudio.title}
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          ) : studyMomentum.latestNote ? (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveNoteId(studyMomentum.latestNote!.id);
+                navigate('notes');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--accent-cobalt)]/35 bg-[var(--accent-cobalt-soft)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--accent-cobalt)] transition-all hover:bg-[var(--accent-cobalt)] hover:text-white active:scale-95"
+            >
+              <span data-no-translate="true" className="max-w-[160px] truncate">
+                Resume {studyMomentum.latestNote.title}
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => openAiDrawer()}
+            className="flex items-center gap-1.5 rounded-[10px] bg-[var(--accent-cobalt)] px-3.5 py-1.5 text-[12.5px] font-semibold text-white shadow-xs transition-all hover:opacity-95 active:scale-95"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{translate(language, 'nav.copilot')}</span>
+          </button>
+        </div>
       </div>
 
-      {/* ROW 1: Workspace Overview 5-Column Strip (Directly echoing reference) */}
+      {/* ROW 1: Workspace Overview 5-Column Strip */}
       <section className="axiom-card p-5 sm:p-6">
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between gap-2">
           <h2 className="font-display text-[15px] font-bold text-primary">Workspace Overview</h2>
           <button
+            type="button"
             onClick={() => navigate('calendar')}
-            className="text-[12px] font-medium text-secondary hover:text-[var(--accent-cobalt)]"
+            className="shrink-0 whitespace-nowrap text-[12px] font-medium text-secondary hover:text-[var(--accent-cobalt)]"
           >
             Open Full Schedule →
           </button>
         </div>
 
-        <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-y-0">
+        <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] sm:grid-cols-3 md:grid-cols-5 md:divide-x md:divide-y-0">
           {overviewStats.map((stat) => {
             const Icon = stat.icon;
             return (
               <button
+                type="button"
                 key={stat.label}
                 onClick={stat.onClick}
-                className="group flex flex-col items-center justify-center px-3 py-3 text-center transition-colors hover:bg-canvas/70 first:rounded-l-xl last:rounded-r-xl"
+                className="group flex flex-col items-center justify-center rounded-xl px-3 py-3 text-center transition-colors hover:bg-canvas/75"
               >
                 <div
-                  className={`flex h-11 w-11 items-center justify-center rounded-full transition-transform group-hover:scale-105 ${stat.circleBg}`}
+                  className={`flex h-11 w-11 items-center justify-center rounded-full transition-transform duration-150 group-hover:scale-105 ${stat.circleBg}`}
                 >
                   <Icon className="h-5 w-5" />
                 </div>
-                <div className="mt-3 font-display text-[28px] font-extrabold leading-none tracking-tight text-primary">
+                <div className="mt-3 font-display text-[28px] font-extrabold leading-none tracking-tight text-primary tabular-nums">
                   {stat.value}
                 </div>
                 <div className="mt-1.5 text-[12px] font-medium text-secondary">{stat.label}</div>
@@ -411,13 +540,14 @@ export function CommandCenter() {
         {/* Card 2: Latest Discussions */}
         <div className="axiom-card flex flex-col justify-between p-5">
           <div>
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-display text-[15px] font-bold text-primary">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <h2 className="truncate font-display text-[15px] font-bold text-primary">
                 Latest Discussions
               </h2>
               <button
+                type="button"
                 onClick={() => navigate('chat')}
-                className="text-[12px] font-semibold text-[var(--accent-cobalt)] hover:underline"
+                className="shrink-0 whitespace-nowrap text-[12px] font-semibold text-[var(--accent-cobalt)] hover:underline"
               >
                 New Chat
               </button>
@@ -470,9 +600,10 @@ export function CommandCenter() {
                           </span>
                         ))}
                       </div>
-                      <span className="rounded-md bg-[var(--accent-cobalt-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-cobalt)]">
-                        {room.participantUids.length} member
-                        {room.participantUids.length === 1 ? '' : 's'}
+                      <span className="whitespace-nowrap rounded-md bg-[var(--accent-cobalt-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-cobalt)]">
+                        {`${room.participantUids.length} ${
+                          room.participantUids.length === 1 ? 'member' : 'members'
+                        }`}
                       </span>
                     </div>
                   </button>
@@ -524,11 +655,12 @@ export function CommandCenter() {
                 </span>
               </div>
               <button
+                type="button"
                 onClick={() => {
                   setActiveNoteId(null);
                   navigate('notes');
                 }}
-                className="flex items-center gap-1 rounded-lg border border-[var(--accent-cobalt)]/45 bg-surface px-2.5 py-1 text-[12px] font-semibold text-[var(--accent-cobalt)] transition-colors hover:bg-[var(--accent-cobalt-soft)]"
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--accent-cobalt)]/45 bg-surface px-2.5 py-1 text-[12px] font-semibold text-[var(--accent-cobalt)] transition-colors hover:bg-[var(--accent-cobalt-soft)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>Add Notes</span>
@@ -569,7 +701,7 @@ export function CommandCenter() {
                         </p>
                         {dt > 0 && (
                           <div className="mt-1 text-[11px] text-muted">
-                            {new Date(dt).toLocaleDateString(undefined, {
+                            {new Date(dt).toLocaleDateString(locale, {
                               day: '2-digit',
                               month: 'short',
                               year: 'numeric',
@@ -616,8 +748,8 @@ export function CommandCenter() {
             </button>
           </div>
 
-          {/* Underline Filter Tabs */}
-          <div className="mt-4 flex items-center gap-2 border-b border-subtle pb-1">
+          {/* Underline Filter Tabs with Sliding Indicator */}
+          <div className="mt-4 flex items-center gap-1.5 overflow-x-auto border-b border-subtle pb-1.5">
             {(
               [
                 { id: 'all', label: 'All Tasks' },
@@ -629,15 +761,23 @@ export function CommandCenter() {
               const active = taskTab === tab.id;
               return (
                 <button
+                  type="button"
                   key={tab.id}
                   onClick={() => setTaskTab(tab.id)}
-                  className={`rounded-lg border-b-2 px-3 py-1.5 text-[13px] font-semibold transition-all duration-150 active:scale-[0.98] ${
+                  className={`relative shrink-0 rounded-lg px-3 py-1.5 text-[12.5px] font-semibold transition-colors ${
                     active
-                      ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)]/55 text-[var(--accent-cobalt)]'
-                      : 'border-transparent text-secondary hover:bg-elevated hover:text-[var(--accent-cobalt)]'
+                      ? 'text-[var(--accent-cobalt)]'
+                      : 'text-secondary hover:bg-elevated hover:text-primary'
                   }`}
                 >
-                  {tab.label}
+                  {active && (
+                    <motion.span
+                      layoutId="dashboard-task-tab-pill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                      className="absolute inset-0 rounded-lg bg-[var(--accent-cobalt-soft)]/70"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
               );
             })}
@@ -709,16 +849,18 @@ export function CommandCenter() {
                 const subj = task.subjectId ? subjectMap.get(task.subjectId) : null;
                 const isOverdue = Boolean(task.dueDate && task.dueDate < today && task.status !== 'done');
                 const isDone = task.status === 'done';
+                const isEditing = editingTaskId === task.id;
 
                 return (
                   <div
                     key={task.id}
-                    className="group flex flex-wrap items-center justify-between gap-3 py-3.5"
+                    className="group flex flex-wrap items-center justify-between gap-2.5 py-3"
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-3">
                       <button
+                        type="button"
                         onClick={() => void handleToggleTaskDone(task.id, task.status)}
-                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-all active:scale-90 ${
                           isDone
                             ? 'border-[var(--accent-emerald)] bg-[var(--accent-emerald)] text-white'
                             : 'border-strong bg-surface hover:border-[var(--accent-cobalt)]'
@@ -728,72 +870,140 @@ export function CommandCenter() {
                         {isDone && <Check className="h-3.5 w-3.5" />}
                       </button>
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`truncate text-[13.5px] font-semibold ${
-                              isDone ? 'text-muted line-through' : 'text-primary'
-                            }`}
+                      {isEditing ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveTaskEdit(task.id);
+                          }}
+                          className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
+                        >
+                          <input
+                            autoFocus
+                            value={editTaskTitle}
+                            onChange={(e) => setEditTaskTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setEditingTaskId(null);
+                            }}
+                            className="min-w-[160px] flex-1 rounded-lg border border-[var(--accent-cobalt)] bg-canvas px-2.5 py-1 text-[13px] font-medium text-primary focus:outline-none"
+                          />
+                          <input
+                            type="date"
+                            value={editTaskDue}
+                            onChange={(e) => setEditTaskDue(e.target.value)}
+                            className="rounded-lg border border-subtle bg-canvas px-2 py-1 font-mono text-[11.5px] text-primary"
+                          />
+                          <button
+                            type="submit"
+                            className="rounded-lg bg-[var(--accent-cobalt)] px-2.5 py-1 text-[11.5px] font-semibold text-white"
                           >
-                            {task.title}
-                          </span>
-                          {subj && (
-                            <span className="rounded-md bg-elevated px-2 py-0.5 text-[11px] font-medium text-secondary">
-                              {subj.name}
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTaskId(null)}
+                            className="rounded-lg px-2 py-1 text-[11.5px] text-secondary hover:bg-elevated"
+                          >
+                            Cancel
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              data-no-translate="true"
+                              onDoubleClick={() => {
+                                setEditingTaskId(task.id);
+                                setEditTaskTitle(task.title);
+                                setEditTaskDue(task.dueDate || '');
+                              }}
+                              className={`truncate text-[13.5px] font-semibold ${
+                                isDone ? 'text-muted line-through' : 'text-primary'
+                              }`}
+                            >
+                              {task.title}
                             </span>
-                          )}
-                          {task.status === 'doing' && (
-                            <span className="rounded-md bg-[var(--accent-cobalt-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent-cobalt)]">
-                              In Progress
-                            </span>
-                          )}
+                            {subj && (
+                              <span
+                                data-no-translate="true"
+                                className="rounded-md bg-elevated px-2 py-0.5 text-[11px] font-medium text-secondary"
+                              >
+                                {subj.name}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-3">
-                      <button
-                        onClick={() => void handleCycleStatus(task.id, task.status)}
-                        className="rounded-md px-2 py-0.5 text-[11px] font-medium text-muted opacity-0 transition-opacity hover:bg-elevated hover:text-primary group-hover:opacity-100"
-                      >
-                        {task.status === 'todo'
-                          ? 'Start'
-                          : task.status === 'doing'
-                            ? 'Finish'
-                            : 'Reopen'}
-                      </button>
-
-                      {isOverdue ? (
-                        <span className="flex items-center gap-1 text-[12px] font-semibold text-[var(--accent-rose)]">
-                          <Flag className="h-3.5 w-3.5" />
-                          <span>Overdue</span>
-                        </span>
-                      ) : task.dueDate ? (
-                        <span className="font-mono text-[11.5px] text-secondary">
-                          {task.dueDate}
-                        </span>
-                      ) : (
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold capitalize ${
-                            task.priority === 'high'
-                              ? 'bg-[var(--accent-rose-soft)] text-[var(--accent-rose)]'
-                              : task.priority === 'medium'
-                                ? 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
-                                : 'bg-elevated text-muted'
+                    {!isEditing && (
+                      <div className="flex shrink-0 items-center gap-2">
+                        {/* Always-visible status cycle pill so In Progress is 1 click away */}
+                        <button
+                          type="button"
+                          onClick={() => void handleCycleStatus(task.id, task.status)}
+                          title="Click to cycle status: To Do → In Progress → Done"
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-all active:scale-95 ${
+                            task.status === 'doing'
+                              ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)] ring-1 ring-[var(--accent-cobalt)]/25'
+                              : task.status === 'done'
+                                ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
+                                : 'bg-elevated text-secondary hover:bg-[var(--accent-cobalt-soft)] hover:text-[var(--accent-cobalt)]'
                           }`}
                         >
-                          {task.priority}
-                        </span>
-                      )}
+                          {task.status === 'todo'
+                            ? 'To Do'
+                            : task.status === 'doing'
+                              ? 'In Progress'
+                              : 'Done'}
+                        </button>
 
-                      <button
-                        onClick={() => authUid && void deleteTask(authUid, task.id)}
-                        className="rounded p-1 text-muted opacity-0 transition-opacity hover:text-[var(--accent-rose)] group-hover:opacity-100"
-                        title="Delete task"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                        {isOverdue ? (
+                          <span className="flex items-center gap-1 text-[11.5px] font-semibold text-[var(--accent-rose)]">
+                            <Flag className="h-3 w-3" />
+                            <span>{formatHumanDueDate(task.dueDate!, today, locale)}</span>
+                          </span>
+                        ) : task.dueDate ? (
+                          <span className="rounded-md bg-canvas px-2 py-0.5 text-[11.5px] font-medium text-secondary tabular-nums">
+                            {formatHumanDueDate(task.dueDate, today, locale)}
+                          </span>
+                        ) : (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold capitalize ${
+                              task.priority === 'high'
+                                ? 'bg-[var(--accent-rose-soft)] text-[var(--accent-rose)]'
+                                : task.priority === 'medium'
+                                  ? 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
+                                  : 'bg-elevated text-muted'
+                            }`}
+                          >
+                            {task.priority}
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTaskId(task.id);
+                            setEditTaskTitle(task.title);
+                            setEditTaskDue(task.dueDate || '');
+                          }}
+                          className="rounded p-1 text-muted opacity-60 transition-opacity hover:text-primary group-hover:opacity-100"
+                          title="Edit task"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => authUid && void deleteTask(authUid, task.id)}
+                          className="rounded p-1 text-muted opacity-60 transition-opacity hover:text-[var(--accent-rose)] group-hover:opacity-100"
+                          title="Delete task"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })

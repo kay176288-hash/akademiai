@@ -1,4 +1,5 @@
 import { onAuthStateChanged } from 'firebase/auth';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AiExplainerDrawer } from './components/AiExplainerDrawer';
@@ -83,6 +84,8 @@ export function App() {
     setActiveStudioId,
     clearSignedOutData,
   } = useCampusStore();
+
+  const prefersReducedMotion = useReducedMotion();
 
   const [guestAuthView, setGuestAuthView] = useState<'landing' | 'signin' | 'signup'>(() => {
     const p = window.location.pathname;
@@ -275,7 +278,29 @@ export function App() {
     );
   }
 
-  const needsOnboarding = profileLoaded && (!userProfile || !userProfile.onboardingCompleted);
+  // Wait until userProfile snapshot resolves so Onboarding never flashes over Dashboard
+  if (!profileLoaded) {
+    return (
+      <div className="flex h-screen overflow-hidden bg-canvas text-primary">
+        <CampusSidebar />
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <CampusTopBar />
+          <div className="mx-auto w-full max-w-[1440px] space-y-5 px-5 py-7 sm:px-7">
+            <div className="skeleton-shimmer h-8 w-44 rounded-xl" />
+            <div className="skeleton-shimmer h-36 w-full rounded-2xl" />
+            <div className="grid gap-5 lg:grid-cols-3">
+              <div className="skeleton-shimmer h-56 rounded-2xl" />
+              <div className="skeleton-shimmer h-56 rounded-2xl" />
+              <div className="skeleton-shimmer h-56 rounded-2xl" />
+            </div>
+          </div>
+        </div>
+        <ToastStack />
+      </div>
+    );
+  }
+
+  const needsOnboarding = !userProfile || !userProfile.onboardingCompleted;
 
   const renderPage = () => {
     switch (activeRoute) {
@@ -302,12 +327,30 @@ export function App() {
     }
   };
 
+  const normalizedRouteKey =
+    activeRoute === 'community' || activeRoute === 'feed' || activeRoute === 'chat'
+      ? 'rooms'
+      : activeRoute;
+
   return (
     <div className="flex h-screen overflow-hidden bg-canvas text-primary">
       <CampusSidebar />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <CampusTopBar />
-        <main className="print-full-width flex-1 overflow-y-auto">{renderPage()}</main>
+        <main className="print-full-width flex-1 overflow-y-auto">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={normalizedRouteKey}
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full"
+            >
+              {renderPage()}
+            </motion.div>
+          </AnimatePresence>
+        </main>
       </div>
 
       {needsOnboarding && <OnboardingModal />}

@@ -668,9 +668,9 @@ export function ProjectVault() {
           <form
             onSubmit={handleSave}
             onClick={(e) => e.stopPropagation()}
-            className="axiom-panel max-h-[90vh] w-full max-w-xl space-y-4 overflow-y-auto bg-surface p-6"
+            className="axiom-panel flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden bg-surface"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex shrink-0 items-center justify-between border-b border-subtle px-6 py-4">
               <h2 className="font-display text-[17px] font-extrabold text-primary">
                 {editingId ? 'Edit Project' : 'Add Project to Vault'}
               </h2>
@@ -679,7 +679,7 @@ export function ProjectVault() {
               </button>
             </div>
 
-            <div className="space-y-3">
+            <div className="flex-1 space-y-3 overflow-y-auto px-6 py-4">
               <div>
                 <label className="mb-1 block text-[12px] font-semibold text-primary">Title *</label>
                 <input
@@ -942,7 +942,11 @@ export function ProjectVault() {
                     Visible on Public Portfolio
                   </div>
                   <div className="text-[11px] text-secondary">
-                    Showcase this project on your shareable `/u/{userProfile?.handle}` profile.
+                    Showcase this project on your shareable{' '}
+                    <code className="rounded bg-surface px-1 py-0.5 font-mono text-[10.5px] text-primary">
+                      /u/{userProfile?.handle}
+                    </code>{' '}
+                    profile.
                   </div>
                 </div>
                 <input
@@ -954,7 +958,7 @@ export function ProjectVault() {
               </label>
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+            <div className="flex shrink-0 justify-end gap-2 border-t border-subtle bg-surface px-6 py-3.5">
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}

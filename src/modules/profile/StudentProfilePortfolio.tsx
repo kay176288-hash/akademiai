@@ -107,6 +107,49 @@ export function StudentProfilePortfolio() {
   const [bannerPosY, setBannerPosY] = useState<number>(50);
   const bannerInputRef = useRef<HTMLInputElement>(null);
 
+  // Standardized Test Score quick-add
+  const [addingScore, setAddingScore] = useState(false);
+  const [scoreLabel, setScoreLabel] = useState('');
+  const [scoreValue, setScoreValue] = useState('');
+
+  // Close Portfolio modals cleanly on Escape
+  useEffect(() => {
+    if (!editOpen && !bannerModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEditOpen(false);
+        setBannerModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editOpen, bannerModalOpen]);
+
+  const handleAddTestScore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUid || !userProfile || !scoreLabel.trim() || !scoreValue.trim()) return;
+    const next = [
+      ...(userProfile.testScores || []),
+      {
+        id: `ts_${Date.now().toString(36)}`,
+        label: scoreLabel.trim().toUpperCase(),
+        current: scoreValue.trim(),
+        target: '',
+      },
+    ];
+    await createOrUpdateUserProfile(authUid, { testScores: next });
+    setScoreLabel('');
+    setScoreValue('');
+    setAddingScore(false);
+    pushToast({ title: 'Test score added to Portfolio', tone: 'success' });
+  };
+
+  const handleRemoveTestScore = async (id: string) => {
+    if (!authUid || !userProfile) return;
+    const next = (userProfile.testScores || []).filter((ts) => ts.id !== id);
+    await createOrUpdateUserProfile(authUid, { testScores: next });
+  };
+
   const handleBannerUpload = async (file: File) => {
     if (!authUid) return;
     if (!file.type.startsWith('image/')) {
@@ -518,8 +561,9 @@ export function StudentProfilePortfolio() {
             )}
 
             <button
+              type="button"
               onClick={() => window.print()}
-              className="flex items-center gap-1.5 rounded-[9px] bg-[var(--ink-primary)] px-4 py-2 text-[12.5px] font-semibold text-[var(--bg-surface)] hover:opacity-90"
+              className="flex items-center gap-1.5 rounded-[9px] bg-[var(--accent-cobalt)] px-4 py-2 text-[12.5px] font-semibold text-white shadow-xs transition-opacity hover:opacity-95"
             >
               <Printer className="h-3.5 w-3.5" />
               <span>Export / Print Portfolio PDF</span>
@@ -531,9 +575,50 @@ export function StudentProfilePortfolio() {
         <div className="mt-5 grid gap-4 border-t border-subtle pt-5 md:grid-cols-2">
           {/* GPA & Test Scores */}
           <div className="rounded-[10px] border border-subtle bg-canvas p-3.5">
-            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
-              Academic Metrics & Standardized Tests
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
+                Academic Metrics & Standardized Tests
+              </div>
+              {!isViewingOther && (
+                <button
+                  type="button"
+                  onClick={() => setAddingScore((v) => !v)}
+                  className="no-print flex items-center gap-0.5 text-[11.5px] font-semibold text-[var(--accent-cobalt)] hover:underline"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add Score</span>
+                </button>
+              )}
             </div>
+
+            {addingScore && !isViewingOther && (
+              <form
+                onSubmit={handleAddTestScore}
+                className="no-print mt-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-1.5"
+              >
+                <input
+                  required
+                  value={scoreLabel}
+                  onChange={(e) => setScoreLabel(e.target.value)}
+                  placeholder="SAT / IB / IELTS"
+                  className="min-w-0 rounded-lg border border-subtle bg-surface px-2.5 py-1.5 text-[12px] text-primary"
+                />
+                <input
+                  required
+                  value={scoreValue}
+                  onChange={(e) => setScoreValue(e.target.value)}
+                  placeholder="1540 / 43/45"
+                  className="min-w-0 rounded-lg border border-subtle bg-surface px-2.5 py-1.5 font-mono text-[12px] text-primary"
+                />
+                <button
+                  type="submit"
+                  className="shrink-0 rounded-lg bg-[var(--accent-cobalt)] px-2.5 py-1.5 text-[11.5px] font-semibold text-white"
+                >
+                  Add
+                </button>
+              </form>
+            )}
+
             <div className="mt-2 flex flex-wrap gap-2">
               <div className="rounded-lg border border-subtle bg-surface px-3 py-1.5">
                 <div className="font-mono text-[9.5px] uppercase text-muted">GPA</div>
@@ -542,11 +627,24 @@ export function StudentProfilePortfolio() {
                 </div>
               </div>
               {(profile.testScores || []).map((ts) => (
-                <div key={ts.id} className="rounded-lg border border-subtle bg-surface px-3 py-1.5">
+                <div
+                  key={ts.id}
+                  className="group relative rounded-lg border border-subtle bg-surface px-3 py-1.5 pr-6"
+                >
                   <div className="font-mono text-[9.5px] uppercase text-[var(--accent-cobalt)]">
                     {ts.label}
                   </div>
                   <div className="font-mono text-[14px] font-bold text-primary">{ts.current}</div>
+                  {!isViewingOther && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveTestScore(ts.id)}
+                      title="Remove score"
+                      className="no-print absolute right-1 top-1 rounded p-0.5 text-muted opacity-0 transition-opacity hover:text-[var(--accent-rose)] group-hover:opacity-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

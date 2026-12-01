@@ -1096,7 +1096,7 @@ export function StudioHub() {
       className={`axiom-panel z-20 flex flex-col overflow-hidden transition-all ${
         fullScreen
           ? 'absolute left-4 top-16 max-h-[calc(100vh-88px)] w-[278px]'
-          : 'h-full w-full shrink-0 lg:w-[282px]'
+          : 'max-h-[300px] w-full shrink-0 md:h-full md:max-h-none md:w-[260px] xl:w-[282px]'
       }`}
     >
       {/* Panel Header */}
@@ -1409,7 +1409,7 @@ export function StudioHub() {
      MODE SWITCHER PILL (Whiteboard Canvas | Mindmap View | Flashcards (N))
      ===================================================================== */
   const modePill = (
-    <div className="inline-flex items-center rounded-2xl border border-subtle bg-surface/95 p-1 shadow-sm backdrop-blur-md">
+    <div className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-subtle bg-elevated/85 p-1">
       {(
         [
           { id: 'whiteboard', label: translate(language, 'studio.whiteboard'), icon: Palette },
@@ -1428,13 +1428,13 @@ export function StudioHub() {
             key={tab.id}
             type="button"
             onClick={() => setStudioMode(tab.id)}
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[12.5px] font-semibold transition-all duration-150 active:scale-[0.98] ${
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-all duration-150 active:scale-[0.98] ${
               active
-                ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)] shadow-xs ring-1 ring-[var(--accent-cobalt)]/25'
-                : 'text-secondary hover:bg-[var(--accent-cobalt-soft)]/55 hover:text-[var(--accent-cobalt)] hover:shadow-2xs'
+                ? 'bg-surface text-[var(--accent-cobalt)] shadow-xs ring-1 ring-[var(--border-subtle)]'
+                : 'text-secondary hover:bg-surface/65 hover:text-primary'
             }`}
           >
-            <Icon className="h-3.5 w-3.5" />
+            <Icon className="h-3.5 w-3.5 shrink-0" />
             <span>{tab.label}</span>
           </button>
         );
@@ -1443,27 +1443,30 @@ export function StudioHub() {
   );
 
   const stageBody = (
-    <div className="relative flex-1 overflow-hidden">
-      {/* Compact Re-open Pill when AI Co-Pilot Panel is Collapsed (ZERO empty white column!) */}
-      {panelCollapsed && !fullScreen && (
-        <button
-          type="button"
-          onClick={() => setPanelCollapsed(false)}
-          className="absolute left-3 top-3 z-20 flex items-center gap-1.5 rounded-xl border border-subtle bg-surface/95 px-3 py-1.5 text-[12px] font-semibold text-primary shadow-sm backdrop-blur-md transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
-          title="Open AI Study Co-Pilot & Materials"
-        >
-          <Sparkles className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-          <span>AI Co-Pilot</span>
-          <PanelLeftOpen className="h-3.5 w-3.5 text-muted" />
-        </button>
-      )}
-
-      {/* Top-Center Floating Mode Pill (Inside Canvas in Standard Mode) */}
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Dedicated Clean Stage Header Strip (Zero floating collisions over Flashcards/Mindmap!) */}
       {!fullScreen && (
-        <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2">
-          <div className="pointer-events-auto">{modePill}</div>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-surface/95 px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {panelCollapsed && (
+              <button
+                type="button"
+                onClick={() => setPanelCollapsed(false)}
+                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-subtle bg-canvas px-2.5 py-1.5 text-[12px] font-semibold text-primary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
+                title="Open AI Study Co-Pilot & Materials"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+                <span className="hidden sm:inline">AI Co-Pilot</span>
+                <PanelLeftOpen className="h-3.5 w-3.5 text-muted" />
+              </button>
+            )}
+          </div>
+          <div className="flex flex-1 justify-center overflow-hidden">{modePill}</div>
+          <div className="hidden w-12 sm:block" />
         </div>
       )}
+
+      <div className="relative min-h-0 flex-1 overflow-hidden">
 
       {studioMode === 'whiteboard' && (
         <WhiteboardCanvas
@@ -1521,6 +1524,7 @@ export function StudioHub() {
           onEvaluatorFeedback={(fb) => fb && setAiStatusNote(fb)}
         />
       )}
+      </div>
     </div>
   );
 
@@ -2543,11 +2547,18 @@ export function StudioHub() {
           <div className="flex flex-wrap items-center gap-2 text-[12px] text-secondary">
             <span className="font-semibold text-primary">{activeStudio.subjectName}</span>
             <span>·</span>
-            <span>{activeStudio.materials.length} Materials</span>
+            <span>
+              {activeStudio.materials.length}{' '}
+              {activeStudio.materials.length === 1 ? 'Material' : 'Materials'}
+            </span>
             <span>·</span>
-            <span>{localNodes.length} Nodes</span>
+            <span>
+              {localNodes.length} {localNodes.length === 1 ? 'Node' : 'Nodes'}
+            </span>
             <span>·</span>
-            <span>{localCards.length} Flashcards</span>
+            <span>
+              {localCards.length} {localCards.length === 1 ? 'Flashcard' : 'Flashcards'}
+            </span>
           </div>
           {liveCollaboratorsBadge}
         </div>
@@ -2665,9 +2676,9 @@ export function StudioHub() {
       </div>
 
       {/* Main Split Body: Left AI Co-Pilot Card (ONLY when expanded!) + Full-Width Visual Canvas */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 md:flex-row">
         {!panelCollapsed && expandedCopilotPanel}
-        <section className="axiom-card relative flex min-h-[420px] flex-1 overflow-hidden">
+        <section className="axiom-card relative flex min-h-[380px] flex-1 overflow-hidden">
           {stageBody}
         </section>
       </div>

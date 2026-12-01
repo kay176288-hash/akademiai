@@ -6,7 +6,7 @@ export function ToastStack() {
   const { toasts, dismissToast } = useCampusStore();
 
   return (
-    <div className="no-print pointer-events-none fixed bottom-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2">
+    <div className="no-print pointer-events-none fixed right-4 top-20 z-[85] flex w-full max-w-sm flex-col gap-2">
       <AnimatePresence>
         {toasts.map((t) => {
           const Icon =
@@ -29,10 +29,10 @@ export function ToastStack() {
           return (
             <motion.div
               key={t.id}
-              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              initial={{ opacity: 0, y: -12, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.96 }}
-              transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+              exit={{ opacity: 0, y: -8, scale: 0.96 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               className="axiom-panel pointer-events-auto flex items-start gap-2.5 p-3.5"
             >
               <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${color}`} />

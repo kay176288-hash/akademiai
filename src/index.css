@@ -515,6 +515,13 @@
   border: 1px solid var(--border-subtle);
   border-radius: 16px;
   box-shadow: var(--shadow-sm);
+  transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.axiom-card-interactive:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
 }
 
 .axiom-panel {
@@ -528,6 +535,73 @@
   background-color: var(--bg-canvas);
   background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
   background-size: 22px 22px;
+}
+
+/* 3D Perspective Flashcard Flip (RevisionDojo-style physical recall) */
+.card-3d-scene {
+  perspective: 1400px;
+}
+
+.card-3d-inner {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.card-3d-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.card-3d-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.card-3d-back {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: rotateY(180deg);
+}
+
+/* Shimmer Skeleton */
+@keyframes akademiai-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--bg-elevated) 25%,
+    var(--bg-subtle) 50%,
+    var(--bg-elevated) 75%
+  );
+  background-size: 200% 100%;
+  animation: akademiai-shimmer 1.5s ease-in-out infinite;
+}
+
+/* KaTeX math readability across light & dark themes */
+.katex {
+  font-size: 1.04em;
+  color: var(--ink-primary);
+}
+.katex-display {
+  margin: 0.65rem 0 !important;
+  padding: 0.75rem 1rem;
+  border-radius: 12px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-3d-inner {
+    transition: opacity 150ms ease;
+  }
+  .skeleton-shimmer {
+    animation: none;
+  }
 }
 
 /* Subtle precision scrollbars */

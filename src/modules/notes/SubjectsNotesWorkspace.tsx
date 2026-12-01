@@ -24,11 +24,20 @@ import {
   deleteSubject,
   toMillis,
   updateNote,
+  updateSubject,
 } from '../../services/firestoreService';
 import { useCampusStore } from '../../store/useCampusStore';
-import type { SubjectColor } from '../../types';
-import { translate } from '../../utils/i18n';
+import type { SubjectColor, SubjectDoc } from '../../types';
+import { getLanguageSpec, translate } from '../../utils/i18n';
 import { SUBJECT_COLOR_STYLES } from '../../utils/subjectColors';
+
+const SUBJECT_SWATCHES: Array<{ id: SubjectColor; label: string; hex: string }> = [
+  { id: 'cobalt', label: 'Blue', hex: '#3B5BDB' },
+  { id: 'emerald', label: 'Green', hex: '#0F9F6E' },
+  { id: 'amber', label: 'Amber', hex: '#D98A0E' },
+  { id: 'orange', label: 'Orange', hex: '#EA6A25' },
+  { id: 'slate', label: 'Slate', hex: '#64748B' },
+];
 
 export function SubjectsNotesWorkspace() {
   const {
@@ -60,12 +69,31 @@ export function SubjectsNotesWorkspace() {
   const [search, setSearch] = useState('');
   const [editorMode, setEditorMode] = useState<'edit' | 'split' | 'preview'>('split');
 
-  // Add Subject modal
+  // Add / Edit Subject modal
   const [addSubjOpen, setAddSubjOpen] = useState(false);
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
   const [subjName, setSubjName] = useState('');
   const [subjTeacher, setSubjTeacher] = useState('');
   const [subjGrade, setSubjGrade] = useState('');
   const [subjColor, setSubjColor] = useState<SubjectColor>('cobalt');
+
+  const openAddSubjectModal = () => {
+    setEditingSubjectId(null);
+    setSubjName('');
+    setSubjTeacher('');
+    setSubjGrade('');
+    setSubjColor('cobalt');
+    setAddSubjOpen(true);
+  };
+
+  const openEditSubjectModal = (subj: SubjectDoc) => {
+    setEditingSubjectId(subj.id);
+    setSubjName(subj.name);
+    setSubjTeacher(subj.teacherOrSource || '');
+    setSubjGrade(subj.currentGrade || '');
+    setSubjColor(subj.color || 'cobalt');
+    setAddSubjOpen(true);
+  };
 
   // Active note drafts (only active when user clicks into a note!)
   const activeNote = useMemo(
@@ -154,17 +182,29 @@ export function SubjectsNotesWorkspace() {
   const handleAddSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authUid || !subjName.trim()) return;
-    await addSubject(authUid, {
-      name: subjName.trim(),
-      teacherOrSource: subjTeacher.trim(),
-      currentGrade: subjGrade.trim(),
-      color: subjColor,
-    });
+    if (editingSubjectId) {
+      await updateSubject(authUid, editingSubjectId, {
+        name: subjName.trim(),
+        teacherOrSource: subjTeacher.trim(),
+        currentGrade: subjGrade.trim(),
+        color: subjColor,
+      });
+      pushToast({ title: 'Subject updated', tone: 'success' });
+    } else {
+      await addSubject(authUid, {
+        name: subjName.trim(),
+        teacherOrSource: subjTeacher.trim(),
+        currentGrade: subjGrade.trim(),
+        color: subjColor,
+      });
+      pushToast({ title: 'Subject added', tone: 'success' });
+    }
+    setEditingSubjectId(null);
     setSubjName('');
     setSubjTeacher('');
     setSubjGrade('');
+    setSubjColor('cobalt');
     setAddSubjOpen(false);
-    pushToast({ title: 'Subject added', tone: 'success' });
   };
 
   const handleCreateNote = async (explicitSubjectId?: string) => {
@@ -591,7 +631,7 @@ export function SubjectsNotesWorkspace() {
 
           {section === 'subjects' ? (
             <button
-              onClick={() => setAddSubjOpen(true)}
+              onClick={openAddSubjectModal}
               className="flex items-center gap-1.5 rounded-[10px] bg-[var(--accent-cobalt)] px-3.5 py-2 text-[12.5px] font-semibold text-white shadow-xs transition-all duration-150 hover:opacity-95 hover:shadow-md active:scale-95"
             >
               <Plus className="h-4 w-4" />
@@ -694,16 +734,30 @@ export function SubjectsNotesWorkspace() {
                             {s.name}
                           </h3>
                         </div>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (authUid) void deleteSubject(authUid, s.id);
-                          }}
-                          className="rounded p-1 text-muted opacity-0 transition-opacity hover:text-[var(--accent-rose)] group-hover:opacity-100"
-                          title="Delete subject"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditSubjectModal(s);
+                            }}
+                            className="rounded p-1 text-muted opacity-60 transition-opacity hover:text-[var(--accent-cobalt)] group-hover:opacity-100"
+                            title="Edit subject"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (authUid) void deleteSubject(authUid, s.id);
+                            }}
+                            className="rounded p-1 text-muted opacity-60 transition-opacity hover:text-[var(--accent-rose)] group-hover:opacity-100"
+                            title="Delete subject"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
 
                       <p className="mt-1 truncate text-[12.5px] text-secondary">
@@ -821,7 +875,10 @@ export function SubjectsNotesWorkspace() {
                         ))}
                       </div>
                       <span className="font-mono text-[10.5px] text-muted">
-                        {new Date(toMillis(note.updatedAt)).toLocaleDateString()}
+                        {new Date(toMillis(note.updatedAt)).toLocaleDateString(
+                          getLanguageSpec(language).speechLocale,
+                          { day: '2-digit', month: 'short', year: 'numeric' }
+                        )}
                       </span>
                     </div>
                   </div>
@@ -844,7 +901,9 @@ export function SubjectsNotesWorkspace() {
             className="axiom-panel w-full max-w-md space-y-4 p-6"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-[16px] font-bold text-primary">Add Subject</h3>
+              <h3 className="font-display text-[16px] font-bold text-primary">
+                {editingSubjectId ? 'Edit Subject' : 'Add Subject'}
+              </h3>
               <button type="button" onClick={() => setAddSubjOpen(false)}>
                 <X className="h-4 w-4 text-secondary" />
               </button>
@@ -890,20 +949,30 @@ export function SubjectsNotesWorkspace() {
               </div>
 
               <div>
-                <label className="mb-1 block text-[12px] font-semibold text-primary">
+                <label className="mb-1.5 block text-[12px] font-semibold text-primary">
                   Accent Color
                 </label>
-                <select
-                  value={subjColor}
-                  onChange={(e) => setSubjColor(e.target.value as SubjectColor)}
-                  className="w-full rounded-[9px] border border-subtle bg-canvas px-3 py-2 text-[12.5px] text-primary"
-                >
-                  <option value="cobalt">Blue</option>
-                  <option value="emerald">Green</option>
-                  <option value="amber">Amber</option>
-                  <option value="orange">Orange</option>
-                  <option value="slate">Neutral</option>
-                </select>
+                <div className="flex items-center gap-2.5 py-1">
+                  {SUBJECT_SWATCHES.map((sw) => {
+                    const active = subjColor === sw.id;
+                    return (
+                      <button
+                        key={sw.id}
+                        type="button"
+                        onClick={() => setSubjColor(sw.id)}
+                        title={sw.label}
+                        style={{ backgroundColor: sw.hex }}
+                        className={`flex h-7 w-7 items-center justify-center rounded-full transition-transform ${
+                          active
+                            ? 'scale-110 ring-2 ring-[var(--ink-primary)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+                            : 'opacity-80 hover:scale-105 hover:opacity-100'
+                        }`}
+                      >
+                        {active && <Check className="h-3.5 w-3.5 text-white" strokeWidth={3} />}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -911,15 +980,15 @@ export function SubjectsNotesWorkspace() {
               <button
                 type="button"
                 onClick={() => setAddSubjOpen(false)}
-                className="rounded-[9px] border border-subtle px-3.5 py-2 text-[12.5px] text-secondary"
+                className="rounded-[9px] border border-subtle px-3.5 py-2 text-[12.5px] text-secondary hover:bg-elevated"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-[9px] bg-[var(--accent-cobalt)] px-4 py-2 text-[12.5px] font-semibold text-white"
+                className="rounded-[9px] bg-[var(--accent-cobalt)] px-4 py-2 text-[12.5px] font-semibold text-white hover:opacity-95"
               >
-                Add Subject
+                {editingSubjectId ? 'Save Changes' : 'Add Subject'}
               </button>
             </div>
           </form>

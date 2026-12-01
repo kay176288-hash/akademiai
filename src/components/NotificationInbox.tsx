@@ -110,22 +110,6 @@ export function NotificationInbox() {
   );
   const [dismissedInviteIds, setDismissedInviteIds] = useState<string[]>([]);
   const popoverRef = useRef<HTMLDivElement>(null);
-  const hoverCloseTimerRef = useRef<number | null>(null);
-
-  const handleHoverEnter = () => {
-    if (hoverCloseTimerRef.current) {
-      window.clearTimeout(hoverCloseTimerRef.current);
-      hoverCloseTimerRef.current = null;
-    }
-    setOpen(true);
-  };
-
-  const handleHoverLeave = () => {
-    if (hoverCloseTimerRef.current) window.clearTimeout(hoverCloseTimerRef.current);
-    hoverCloseTimerRef.current = window.setTimeout(() => {
-      setOpen(false);
-    }, 220);
-  };
 
   // Refs for real-time diffing (prevents spamming old history on initial page load)
   const mountedAtRef = useRef<number>(Date.now());
@@ -153,7 +137,7 @@ export function NotificationInbox() {
     roomInvitesInitializedRef.current = false;
   }, [authUid]);
 
-  // Close popover on outside click
+  // Close popover on outside click or Escape
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -161,8 +145,15 @@ export function NotificationInbox() {
         setOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open]);
 
   const fireLaptopNotification = useCallback(
@@ -530,16 +521,12 @@ export function NotificationInbox() {
   };
 
   return (
-    <div
-      className="relative"
-      ref={popoverRef}
-      onMouseEnter={handleHoverEnter}
-      onMouseLeave={handleHoverLeave}
-    >
+    <div className="relative" ref={popoverRef}>
       {/* Top-Bar Inbox Bell Button */}
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
         className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-all duration-150 active:scale-95 ${
           open
             ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)] ring-1 ring-[var(--accent-cobalt)]/30'

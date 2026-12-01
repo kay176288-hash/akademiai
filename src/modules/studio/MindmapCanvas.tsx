@@ -906,12 +906,12 @@ export function MindmapCanvas({
       )}
 
       {/* Bottom Floating Mindmap Toolbar with Visible Keybind Hints */}
-      <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-subtle bg-surface/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md">
+      <div className="absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-2xl border border-subtle bg-surface/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md">
         <button
           type="button"
           onClick={() => setMode('select')}
           title="Select & Drag Nodes"
-          className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
             mode === 'select'
               ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
               : 'text-secondary hover:bg-elevated hover:text-primary'
@@ -923,7 +923,7 @@ export function MindmapCanvas({
           type="button"
           onClick={() => setMode('pan')}
           title="Pan Mindmap"
-          className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
             mode === 'pan'
               ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
               : 'text-secondary hover:bg-elevated hover:text-primary'
@@ -932,7 +932,7 @@ export function MindmapCanvas({
           <Hand className="h-4 w-4" />
         </button>
 
-        <span className="mx-1 h-5 w-px bg-[var(--border-subtle)]" />
+        <span className="mx-1 h-5 w-px shrink-0 bg-[var(--border-subtle)]" />
 
         <button
           type="button"
@@ -940,10 +940,10 @@ export function MindmapCanvas({
             const target = selectedNode ?? nodes[0];
             if (target) spawnChildNode(target, false);
           }}
-          className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12px] font-semibold text-primary hover:bg-elevated"
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-[12px] font-semibold text-primary hover:bg-elevated"
           title="Add child node (Tab)"
         >
-          <Plus className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+          <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-cobalt)]" />
           <span className="hidden sm:inline">{translate(language, 'mindmap.addNode')}</span>
         </button>
 
@@ -954,17 +954,17 @@ export function MindmapCanvas({
             setPan({ x: 30, y: 20 });
             setZoom(0.92);
           }}
-          className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[12px] font-semibold text-secondary hover:bg-elevated hover:text-primary"
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-[12px] font-semibold text-secondary hover:bg-elevated hover:text-primary"
           title="Auto-arrange mindmap neatly"
         >
-          <LayoutTemplate className="h-3.5 w-3.5" />
+          <LayoutTemplate className="h-3.5 w-3.5 shrink-0" />
           <span className="hidden sm:inline">{translate(language, 'mindmap.autoLayout')}</span>
         </button>
 
-        <span className="mx-1 hidden h-5 w-px bg-[var(--border-subtle)] lg:block" />
+        <span className="mx-1 hidden h-5 w-px shrink-0 bg-[var(--border-subtle)] xl:block" />
 
         {/* Always-Visible Shortcut Legend */}
-        <div className="hidden items-center gap-2 px-1.5 font-mono text-[10.5px] text-muted lg:flex">
+        <div className="hidden shrink-0 items-center gap-2 whitespace-nowrap px-1.5 font-mono text-[10.5px] text-muted xl:flex">
           <span>
             <kbd className="rounded border border-subtle bg-canvas px-1 py-0.5 text-[10px] font-bold text-primary">
               Tab
@@ -979,7 +979,7 @@ export function MindmapCanvas({
           </span>
         </div>
 
-        <span className="mx-1 h-5 w-px bg-[var(--border-subtle)]" />
+        <span className="mx-1 h-5 w-px shrink-0 bg-[var(--border-subtle)]" />
 
         <button
           type="button"

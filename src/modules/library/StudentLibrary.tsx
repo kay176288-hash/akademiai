@@ -381,7 +381,7 @@ export function StudentLibrary() {
         </div>
 
         {/* Split-Pane Body */}
-        <div className="grid flex-1 overflow-hidden lg:grid-cols-[minmax(0,1fr)_370px]">
+        <div className="grid flex-1 overflow-hidden md:grid-cols-[minmax(0,1fr)_350px]">
           {/* Left: Document / Embed / Markdown Viewport */}
           <div className="flex flex-col overflow-y-auto bg-canvas p-5">
             {openItem.contentMarkdown ? (
@@ -882,14 +882,17 @@ export function StudentLibrary() {
                       <span>
                         p.{item.currentPage}/{item.totalPages}
                       </span>
-                      <span>· {item.clips.length} clips</span>
+                      <span>
+                        · {item.clips.length} {item.clips.length === 1 ? 'clip' : 'clips'}
+                      </span>
                     </div>
                   )}
                 </div>
 
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-subtle pt-3">
                   <span className="font-mono text-[10.5px] text-muted">
-                    @{item.ownerHandle} · {item.savedCount} saves
+                    @{item.ownerHandle} · {item.savedCount}{' '}
+                    {item.savedCount === 1 ? 'save' : 'saves'}
                   </span>
 
                   <div className="flex items-center gap-1.5">
