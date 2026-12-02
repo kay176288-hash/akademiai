@@ -105,9 +105,7 @@ export function StudioHub() {
     chatRooms,
     aiSettings,
     tripGroqCircuitBreaker,
-    sidebarCollapsed,
     setSidebarCollapsed,
-    toggleSidebarCollapsed,
     pendingQuickAction,
     clearPendingQuickAction,
     pushToast,
@@ -137,7 +135,9 @@ export function StudioHub() {
   }, [userProfile, authUid, authDisplayName, authEmail]);
 
   const [fullScreen, setFullScreen] = useState(false);
-  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [panelCollapsed, setPanelCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 1024
+  );
   const [fullScreenMenuOpen, setFullScreenMenuOpen] = useState(false);
 
   // Works Switcher Drawer / Gallery
@@ -1018,7 +1018,7 @@ export function StudioHub() {
      ===================================================================== */
   if (!activeStudio) {
     return (
-      <div className="studio-dot-grid flex h-[calc(100vh-64px)] w-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
+      <div className="studio-dot-grid flex h-full min-h-0 w-full flex-col items-center justify-center gap-4 overflow-y-auto p-6">
         {renderPendingInvitesBanner(false)}
         <div className="axiom-panel w-full max-w-lg space-y-5 p-7 text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]">
@@ -1093,10 +1093,10 @@ export function StudioHub() {
      ===================================================================== */
   const expandedCopilotPanel = (
     <aside
-      className={`axiom-panel z-20 flex flex-col overflow-hidden transition-all ${
+      className={`z-20 flex flex-col overflow-hidden bg-surface transition-all ${
         fullScreen
-          ? 'absolute left-4 top-16 max-h-[calc(100vh-88px)] w-[278px]'
-          : 'max-h-[300px] w-full shrink-0 md:h-full md:max-h-none md:w-[260px] xl:w-[282px]'
+          ? 'axiom-panel absolute right-4 top-16 max-h-[calc(100vh-88px)] w-[280px]'
+          : 'max-h-[300px] w-full shrink-0 md:h-full md:max-h-none md:w-[276px] xl:w-[292px]'
       }`}
     >
       {/* Panel Header */}
@@ -1412,11 +1412,12 @@ export function StudioHub() {
     <div className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-subtle bg-elevated/85 p-1">
       {(
         [
-          { id: 'whiteboard', label: translate(language, 'studio.whiteboard'), icon: Palette },
-          { id: 'mindmap', label: translate(language, 'studio.mindmap'), icon: GitBranch },
+          { id: 'whiteboard', label: translate(language, 'studio.whiteboard'), shortLabel: 'Board', icon: Palette },
+          { id: 'mindmap', label: translate(language, 'studio.mindmap'), shortLabel: 'Mindmap', icon: GitBranch },
           {
             id: 'flashcards',
             label: `${translate(language, 'studio.flashcards')} (${localCards.length})`,
+            shortLabel: `Cards (${localCards.length})`,
             icon: Layers,
           },
         ] as const
@@ -1428,14 +1429,15 @@ export function StudioHub() {
             key={tab.id}
             type="button"
             onClick={() => setStudioMode(tab.id)}
-            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-all duration-150 active:scale-[0.98] ${
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[12px] font-semibold transition-all duration-150 active:scale-[0.98] sm:px-3 ${
               active
                 ? 'bg-surface text-[var(--accent-cobalt)] shadow-xs ring-1 ring-[var(--border-subtle)]'
                 : 'text-secondary hover:bg-surface/65 hover:text-primary'
             }`}
           >
             <Icon className="h-3.5 w-3.5 shrink-0" />
-            <span>{tab.label}</span>
+            <span className="sm:hidden">{tab.shortLabel}</span>
+            <span className="hidden sm:inline">{tab.label}</span>
           </button>
         );
       })}
@@ -1444,28 +1446,6 @@ export function StudioHub() {
 
   const stageBody = (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Dedicated Clean Stage Header Strip (Zero floating collisions over Flashcards/Mindmap!) */}
-      {!fullScreen && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-surface/95 px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
-            {panelCollapsed && (
-              <button
-                type="button"
-                onClick={() => setPanelCollapsed(false)}
-                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-subtle bg-canvas px-2.5 py-1.5 text-[12px] font-semibold text-primary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
-                title="Open AI Study Co-Pilot & Materials"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-                <span className="hidden sm:inline">AI Co-Pilot</span>
-                <PanelLeftOpen className="h-3.5 w-3.5 text-muted" />
-              </button>
-            )}
-          </div>
-          <div className="flex flex-1 justify-center overflow-hidden">{modePill}</div>
-          <div className="hidden w-12 sm:block" />
-        </div>
-      )}
-
       <div className="relative min-h-0 flex-1 overflow-hidden">
 
       {studioMode === 'whiteboard' && (
@@ -2533,154 +2513,100 @@ export function StudioHub() {
   }
 
   /* =====================================================================
-     STANDARD MODE INSIDE AXIOM CAMPUS SHELL
+     STANDARD MODE: EXCALIDRAW x NOTEBOOKLM SINGLE-BAR 95% FULL-BLEED CANVAS
      ===================================================================== */
   return (
-    <div className="flex h-[calc(100vh-64px)] flex-col overflow-hidden px-5 py-3.5 sm:px-6">
-      {/* Row 1: Studio Title, Live Status & Primary Controls */}
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="font-display text-[21px] font-extrabold tracking-tight text-primary">
-            Studio
-          </h1>
-          <span className="hidden text-muted sm:inline">·</span>
-          <div className="flex flex-wrap items-center gap-2 text-[12px] text-secondary">
-            <span className="font-semibold text-primary">{activeStudio.subjectName}</span>
-            <span>·</span>
-            <span>
-              {activeStudio.materials.length}{' '}
-              {activeStudio.materials.length === 1 ? 'Material' : 'Materials'}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
+      {/* Single Clean 48px Studio Bar (Merges Works Switcher + Mode Pill + AI Sources Drawer!) */}
+      <div className="flex min-h-[48px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface/95 px-3 py-1.5 sm:px-4">
+        {/* Left: Works Switcher + Active Studio Title + Quick New */}
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setWorksDrawerOpen(true)}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-subtle bg-canvas px-2.5 py-1.5 text-[12px] font-bold text-primary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
+            title="Switch or manage Studio works"
+          >
+            <LayoutGrid className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+            <span className="max-w-[140px] truncate">{activeStudio.title}</span>
+            <span className="rounded bg-elevated px-1 font-mono text-[10px] text-muted">
+              {studios.length}
             </span>
-            <span>·</span>
-            <span>
-              {localNodes.length} {localNodes.length === 1 ? 'Node' : 'Nodes'}
-            </span>
-            <span>·</span>
-            <span>
-              {localCards.length} {localCards.length === 1 ? 'Flashcard' : 'Flashcards'}
-            </span>
-          </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNewModalOpen(true)}
+            title="New Studio Work"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-dashed border-[var(--accent-cobalt)]/45 bg-[var(--accent-cobalt-soft)]/50 text-[var(--accent-cobalt)] transition-colors hover:bg-[var(--accent-cobalt-soft)]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+
           {liveCollaboratorsBadge}
         </div>
 
-        <div className="flex items-center gap-2">
+        {/* Center: Mode Switcher Pill (Whiteboard | Mindmap | Flashcards) */}
+        <div className="order-3 flex w-full justify-center overflow-x-auto sm:order-2 sm:w-auto">
+          {modePill}
+        </div>
+
+        {/* Right: NotebookLM Sources & AI Toggle + Share + Full Screen */}
+        <div className="order-2 flex shrink-0 items-center gap-1.5 sm:order-3">
           <button
             type="button"
-            onClick={() => toggleSidebarCollapsed()}
-            title={sidebarCollapsed ? 'Show akademiai sidebar' : 'Hide akademiai sidebar'}
-            className="hidden h-8 w-8 items-center justify-center rounded-xl border border-subtle bg-surface text-secondary shadow-xs transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)] lg:flex"
+            onClick={() => setPanelCollapsed((c) => !c)}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-semibold transition-colors ${
+              !panelCollapsed
+                ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                : 'border-subtle bg-canvas text-primary hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]'
+            }`}
+            title="Toggle NotebookLM Sources & AI Co-Pilot Drawer"
           >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
+            <Sparkles className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+            <span className="hidden md:inline">Sources &amp; AI</span>
+            {activeStudio.materials.length > 0 && (
+              <span className="rounded-full bg-[var(--accent-cobalt)]/15 px-1.5 font-mono text-[10px] font-bold">
+                {activeStudio.materials.length}
+              </span>
             )}
           </button>
+
           <button
             type="button"
             onClick={() => setShareModalOpen(true)}
-            className="flex items-center gap-1.5 rounded-xl border border-subtle bg-surface px-3 py-1.5 text-[12.5px] font-semibold text-primary shadow-xs hover:border-[var(--accent-cobalt)]"
+            className="flex items-center gap-1.5 rounded-lg border border-subtle bg-canvas px-2.5 py-1.5 text-[12px] font-semibold text-primary transition-colors hover:border-[var(--accent-cobalt)]"
+            title={translate(language, 'studio.shareCoEdit')}
           >
             <Users className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-            <span>{translate(language, 'studio.shareCoEdit')}</span>
+            <span className="hidden lg:inline">{translate(language, 'studio.shareCoEdit')}</span>
           </button>
+
           <button
             type="button"
             onClick={() => setFullScreen(true)}
-            className="flex items-center gap-1.5 rounded-xl bg-[var(--accent-cobalt)] px-3.5 py-1.5 text-[12.5px] font-semibold text-white shadow-xs hover:opacity-95"
+            className="flex items-center gap-1.5 rounded-lg bg-[var(--accent-cobalt)] px-2.5 py-1.5 text-[12px] font-semibold text-white shadow-xs hover:opacity-95"
+            title={translate(language, 'studio.fullScreen')}
           >
             <Maximize2 className="h-3.5 w-3.5" />
-            <span>{translate(language, 'studio.fullScreen')}</span>
+            <span className="hidden xl:inline">{translate(language, 'studio.fullScreen')}</span>
           </button>
         </div>
       </div>
 
-      {/* Pending Studio Invitations Banner (friends must explicitly Accept before joining) */}
+      {/* Pending Studio Invitations Banner */}
       {renderPendingInvitesBanner(true)}
 
-      {/* Row 2: Dedicated Visible Studio Works Switcher Panel */}
-      <div className="mb-3 flex items-center gap-2 rounded-2xl border border-subtle bg-surface/90 px-2.5 py-1.5 shadow-2xs">
-        <button
-          type="button"
-          onClick={() => setWorksDrawerOpen(true)}
-          className="flex shrink-0 items-center gap-1.5 rounded-xl border border-subtle bg-canvas px-2.5 py-1.5 text-[12px] font-bold text-primary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
-          title="View & manage all Studio works"
-        >
-          <LayoutGrid className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-          <span>Works ({studios.length})</span>
-        </button>
-
-        <div className="h-5 w-px shrink-0 bg-subtle" />
-
-        {/* Horizontal Scrollable Drafts / Works Tabs */}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
-          {studios.map((st) => {
-            const isSelected = st.id === activeStudio.id;
-            const isOwner = st._legacyPath || !st.ownerUid || st.ownerUid === authUid;
-            const collabCount = st.collaboratorUids?.length || 1;
-            return (
-              <div
-                key={st.id}
-                className={`group flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[12px] transition-all duration-150 hover:-translate-y-[1px] hover:shadow-xs ${
-                  isSelected
-                    ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)] shadow-2xs'
-                    : 'border-subtle bg-canvas text-secondary hover:border-[var(--accent-cobalt)]/55 hover:text-primary'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setActiveStudioId(st.id)}
-                  className="flex items-center gap-1.5 text-left"
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isSelected ? 'bg-[var(--accent-cobalt)]' : 'bg-muted/50'
-                    }`}
-                  />
-                  <span className="max-w-[160px] truncate font-semibold">{st.title}</span>
-                  {collabCount > 1 && (
-                    <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                      <Users className="h-2.5 w-2.5" />
-                      {collabCount}
-                    </span>
-                  )}
-                  {!isOwner && collabCount <= 1 && (
-                    <span className="rounded-full bg-elevated px-1.5 text-[10px] font-semibold">
-                      Shared
-                    </span>
-                  )}
-                </button>
-                {isOwner && studios.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteStudio(st)}
-                    title={`Delete "${st.title}"`}
-                    className="rounded p-0.5 opacity-0 transition-opacity hover:text-[var(--accent-rose)] group-hover:opacity-100"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setNewModalOpen(true)}
-          className="flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-[var(--accent-cobalt)]/50 bg-[var(--accent-cobalt-soft)]/50 px-2.5 py-1.5 text-[12px] font-semibold text-[var(--accent-cobalt)] transition-colors hover:bg-[var(--accent-cobalt-soft)]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>New Work</span>
-        </button>
-      </div>
-
-      {/* Main Split Body: Left AI Co-Pilot Card (ONLY when expanded!) + Full-Width Visual Canvas */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 md:flex-row">
-        {!panelCollapsed && expandedCopilotPanel}
-        <section className="axiom-card relative flex min-h-[380px] flex-1 overflow-hidden">
+      {/* Main Edge-to-Edge Canvas + Collapsible Right NotebookLM Co-Pilot Drawer */}
+      <div className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden md:flex-row">
+        <section className="relative flex min-h-0 flex-1 overflow-hidden bg-surface">
           {stageBody}
         </section>
+        {!panelCollapsed && (
+          <div className="flex min-h-0 shrink-0 border-t border-subtle bg-surface md:border-l md:border-t-0">
+            {expandedCopilotPanel}
+          </div>
+        )}
       </div>
 
       {materialsModalOpen && renderMaterialsModal()}

@@ -960,8 +960,8 @@ export function WhiteboardCanvas({
         </button>
       )}
 
-      {/* Bottom Floating Tool Dock (Matching Images 1 & 2) */}
-      <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1 rounded-2xl border border-subtle bg-surface/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md">
+      {/* Bottom Floating Tool Dock (Single-Line Excalidraw Ergonomics) */}
+      <div className="absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-subtle bg-surface/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md [scrollbar-width:none]">
         {(
           [
             { id: 'select', icon: MousePointer2, label: 'Select & Move' },

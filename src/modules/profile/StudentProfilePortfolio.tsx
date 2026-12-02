@@ -5,6 +5,8 @@ import {
   Copy,
   Crop,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderKanban,
   GraduationCap,
   ImagePlus,
@@ -76,6 +78,7 @@ export function StudentProfilePortfolio() {
   } = useCampusStore();
 
   const [tab, setTab] = useState<'portfolio' | 'blogs' | 'activity'>('portfolio');
+  const [previewAsVisitor, setPreviewAsVisitor] = useState(false);
 
   // Public Profile Lookup State (when viewing /u/:handle of another student)
   const isViewingOther = Boolean(
@@ -83,6 +86,7 @@ export function StudentProfilePortfolio() {
       userProfile?.handle &&
       publicProfileHandle.toLowerCase() !== userProfile.handle.toLowerCase()
   );
+  const readOnlyView = isViewingOther || previewAsVisitor;
 
   const [externalProfile, setExternalProfile] = useState<CampusUser | null>(null);
   const [externalProjects, setExternalProjects] = useState<ProjectDoc[]>([]);
@@ -423,7 +427,7 @@ export function StudentProfilePortfolio() {
                 <div className="h-full w-full" style={{ background: presetObj?.css }} />
               )}
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent" />
-              {!isViewingOther && (
+              {!readOnlyView && (
                 <button
                   type="button"
                   onClick={() => {
@@ -437,7 +441,7 @@ export function StudentProfilePortfolio() {
                 </button>
               )}
             </div>
-          ) : !isViewingOther ? (
+          ) : !readOnlyView ? (
             <div className="no-print flex justify-end border-b border-subtle bg-canvas/55 px-6 py-2">
               <button
                 type="button"
@@ -462,10 +466,10 @@ export function StudentProfilePortfolio() {
                 <img
                   src={profile.avatarUrl}
                   alt={profile.name}
-                  onClick={() => !isViewingOther && openCropWithCurrentAvatar()}
-                  title={!isViewingOther ? 'Click to adjust photo position' : undefined}
+                  onClick={() => !readOnlyView && openCropWithCurrentAvatar()}
+                  title={!readOnlyView ? 'Click to adjust photo position' : undefined}
                   className={`h-20 w-20 rounded-2xl border border-strong object-cover ${
-                    !isViewingOther ? 'cursor-pointer transition-opacity hover:opacity-90' : ''
+                    !readOnlyView ? 'cursor-pointer transition-opacity hover:opacity-90' : ''
                   }`}
                 />
               ) : (
@@ -474,7 +478,7 @@ export function StudentProfilePortfolio() {
                 </div>
               )}
 
-              {!isViewingOther && (
+              {!readOnlyView && (
                 <>
                   <button
                     type="button"
@@ -552,6 +556,25 @@ export function StudentProfilePortfolio() {
 
             {!isViewingOther && (
               <button
+                type="button"
+                onClick={() => setPreviewAsVisitor((v) => !v)}
+                className={`flex items-center gap-1.5 rounded-[9px] border px-3 py-2 text-[12px] font-semibold transition-colors ${
+                  previewAsVisitor
+                    ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                    : 'border-subtle bg-surface text-secondary hover:border-strong hover:text-primary'
+                }`}
+              >
+                {previewAsVisitor ? (
+                  <EyeOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" />
+                )}
+                <span>{previewAsVisitor ? 'Exit Visitor View' : 'Visitor Preview'}</span>
+              </button>
+            )}
+
+            {!readOnlyView && (
+              <button
                 onClick={openEditProfile}
                 className="flex items-center gap-1.5 rounded-[9px] border border-strong bg-surface px-3 py-2 text-[12px] font-semibold text-primary hover:bg-elevated"
               >
@@ -579,7 +602,7 @@ export function StudentProfilePortfolio() {
               <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
                 Academic Metrics & Standardized Tests
               </div>
-              {!isViewingOther && (
+              {!readOnlyView && (
                 <button
                   type="button"
                   onClick={() => setAddingScore((v) => !v)}
@@ -591,7 +614,7 @@ export function StudentProfilePortfolio() {
               )}
             </div>
 
-            {addingScore && !isViewingOther && (
+            {addingScore && !readOnlyView && (
               <form
                 onSubmit={handleAddTestScore}
                 className="no-print mt-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-1.5"
@@ -635,7 +658,7 @@ export function StudentProfilePortfolio() {
                     {ts.label}
                   </div>
                   <div className="font-mono text-[14px] font-bold text-primary">{ts.current}</div>
-                  {!isViewingOther && (
+                  {!readOnlyView && (
                     <button
                       type="button"
                       onClick={() => void handleRemoveTestScore(ts.id)}
@@ -657,7 +680,7 @@ export function StudentProfilePortfolio() {
                 <Award className="h-3.5 w-3.5 text-[var(--accent-amber)]" />
                 <span>Honors & Certificates ({profile.honors?.length || 0})</span>
               </span>
-              {!isViewingOther && (
+              {!readOnlyView && (
                 <button
                   onClick={() => setAddingHonor((v) => !v)}
                   className="no-print flex items-center gap-0.5 text-[11.5px] font-semibold text-[var(--accent-cobalt)] hover:underline"
@@ -668,7 +691,7 @@ export function StudentProfilePortfolio() {
               )}
             </div>
 
-            {addingHonor && !isViewingOther && (
+            {addingHonor && !readOnlyView && (
               <form onSubmit={handleAddHonor} className="no-print mt-2 grid grid-cols-3 gap-1.5">
                 <input
                   required
@@ -715,7 +738,7 @@ export function StudentProfilePortfolio() {
                     </div>
                     <div className="flex items-center gap-2">
                       {h.date && <span className="font-mono text-[10.5px] text-muted">{h.date}</span>}
-                      {!isViewingOther && (
+                      {!readOnlyView && (
                         <button
                           onClick={() => void handleDeleteHonor(h.id)}
                           className="no-print text-muted opacity-0 hover:text-[var(--accent-rose)] group-hover:opacity-100"

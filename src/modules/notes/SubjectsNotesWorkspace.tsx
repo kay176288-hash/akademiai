@@ -3,14 +3,27 @@ import {
   BookMarked,
   BookOpen,
   Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  Code2,
   Columns2,
   Edit3,
   Eye,
   FileText,
   FolderOpen,
+  GitBranch,
+  Heading2,
+  Layers,
+  ListTree,
+  Loader2,
+  PanelLeft,
   Plus,
+  Quote,
   Search,
+  Sigma,
   Sparkles,
+  Table2,
   Tag,
   Trash2,
   X,
@@ -20,6 +33,7 @@ import { MarkdownView } from '../../components/MarkdownView';
 import {
   addSubject,
   createNote,
+  createStudioWorkspace,
   deleteNote,
   deleteSubject,
   toMillis,
@@ -30,6 +44,72 @@ import { useCampusStore } from '../../store/useCampusStore';
 import type { SubjectColor, SubjectDoc } from '../../types';
 import { getLanguageSpec, translate } from '../../utils/i18n';
 import { SUBJECT_COLOR_STYLES } from '../../utils/subjectColors';
+
+const SLASH_COMMANDS: Array<{
+  id: string;
+  command: string;
+  label: string;
+  hint: string;
+  icon: typeof Sigma;
+  snippet: string;
+}> = [
+  {
+    id: 'math',
+    command: '/math',
+    label: 'LaTeX Block Equation',
+    hint: 'KaTeX display formula',
+    icon: Sigma,
+    snippet: '$$\n\\int_{a}^{b} f(x)\\,dx = F(b) - F(a)\n$$\n',
+  },
+  {
+    id: 'inline',
+    command: '/inline',
+    label: 'Inline Math',
+    hint: 'Inline $...$ expression',
+    icon: Sigma,
+    snippet: '$E = mc^2$',
+  },
+  {
+    id: 'table',
+    command: '/table',
+    label: 'Comparison Table',
+    hint: 'Markdown grid table',
+    icon: Table2,
+    snippet: '| Concept | Mechanism | Key Example |\n| --- | --- | --- |\n| Item A | Detail | Example |\n| Item B | Detail | Example |\n',
+  },
+  {
+    id: 'checklist',
+    command: '/checklist',
+    label: 'Study Checklist',
+    hint: 'Interactive to-do items',
+    icon: CheckSquare,
+    snippet: '- [ ] Review core definitions\n- [ ] Solve practice set\n',
+  },
+  {
+    id: 'callout',
+    command: '/callout',
+    label: 'Exam Insight Callout',
+    hint: 'Highlighted blockquote',
+    icon: Quote,
+    snippet: '> **Key Exam Insight:** Summarize the main rule or trap to watch for.\n',
+  },
+  {
+    id: 'code',
+    command: '/code',
+    label: 'Code Block',
+    hint: 'Monospace fenced snippet',
+    icon: Code2,
+    snippet: '```ts\n// Paste code or pseudocode here\n```\n',
+  },
+  {
+    id: 'h2',
+    command: '/h2',
+    label: 'Section Heading',
+    hint: 'Adds to live Outline',
+    icon: Heading2,
+    snippet: '## Section Title\n\n',
+  },
+];
 
 const SUBJECT_SWATCHES: Array<{ id: SubjectColor; label: string; hex: string }> = [
   { id: 'cobalt', label: 'Blue', hex: '#3B5BDB' },
@@ -42,6 +122,7 @@ const SUBJECT_SWATCHES: Array<{ id: SubjectColor; label: string; hex: string }> 
 export function SubjectsNotesWorkspace() {
   const {
     authUid,
+    userProfile,
     language,
     subjects,
     notes,
@@ -55,19 +136,27 @@ export function SubjectsNotesWorkspace() {
     pendingQuickAction,
     clearPendingQuickAction,
     setActiveLibraryItemId,
+    setActiveStudioId,
+    setStudioMode,
     navigate,
     openAiDrawer,
     pushToast,
   } = useCampusStore();
 
-  // Clean separated view state:
-  // 'subjects' = full-width multi-column Subjects Grid
-  // 'notes'    = full-width Notes browser (optionally filtered to one subject)
-  // 'editor'   = full-width distraction-free Note Writing Studio
+  // Clean separated view state + Notion-style 3-pane controls
   const [section, setSection] = useState<'subjects' | 'notes'>('subjects');
   const [filterSubjectId, setFilterSubjectId] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [editorMode, setEditorMode] = useState<'edit' | 'split' | 'preview'>('split');
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [treeFilter, setTreeFilter] = useState('');
+  const [collapsedSubjects, setCollapsedSubjects] = useState<Record<string, boolean>>({});
+  const [outlineOpen, setOutlineOpen] = useState(true);
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [slashQuery, setSlashQuery] = useState('');
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [creatingStudioBridge, setCreatingStudioBridge] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Add / Edit Subject modal
   const [addSubjOpen, setAddSubjOpen] = useState(false);
@@ -225,6 +314,33 @@ export function SubjectsNotesWorkspace() {
     setActiveNoteId(newId);
   };
 
+  const outlineHeadings = useMemo(() => {
+    const lines = contentDraft.split(/\r?\n/);
+    const out: Array<{ level: number; text: string }> = [];
+    for (const ln of lines) {
+      const m = ln.match(/^(#{1,3})\s+(.+)$/);
+      if (m) out.push({ level: m[1].length, text: m[2].trim() });
+    }
+    return out;
+  }, [contentDraft]);
+
+  const wordStats = useMemo(() => {
+    const words = contentDraft.trim() ? contentDraft.trim().split(/\s+/).length : 0;
+    const mins = Math.max(1, Math.ceil(words / 200));
+    return { words, mins };
+  }, [contentDraft]);
+
+  const filteredSlashCommands = useMemo(() => {
+    const q = slashQuery.trim().toLowerCase();
+    if (!q) return SLASH_COMMANDS;
+    return SLASH_COMMANDS.filter(
+      (c) =>
+        c.command.includes(q) ||
+        c.label.toLowerCase().includes(q) ||
+        c.hint.toLowerCase().includes(q)
+    );
+  }, [slashQuery]);
+
   const handleAddTag = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authUid || !activeNote) return;
@@ -344,15 +460,139 @@ export function SubjectsNotesWorkspace() {
   }
 
   /* =====================================================================
-     MODE 3: DEDICATED FULL-WIDTH NOTE WRITING STUDIO (ZERO CLUTTER)
+     MODE 3: 3-PANE NOTION x CRAFT WRITING STUDIO
      ===================================================================== */
+  const insertSlashSnippet = (snippet: string) => {
+    const ta = textareaRef.current;
+    if (!ta) {
+      setContentDraft((prev) => `${prev}${prev.endsWith('\n') || !prev ? '' : '\n'}${snippet}`);
+      setSlashMenuOpen(false);
+      setSlashQuery('');
+      return;
+    }
+    const start = ta.selectionStart ?? contentDraft.length;
+    const before = contentDraft.slice(0, start);
+    const after = contentDraft.slice(ta.selectionEnd ?? start);
+    // Strip trailing "/query" token if opened by typing slash
+    const cleanedBefore = before.replace(/(^|\n)\/[a-z0-9]*$/i, '$1');
+    const isBlock = snippet.includes('\n');
+    const needsLeadBreak =
+      isBlock && cleanedBefore.length > 0 && !cleanedBefore.endsWith('\n');
+    const prefix = needsLeadBreak ? '\n\n' : '';
+    const nextText = `${cleanedBefore}${prefix}${snippet}${after}`;
+    setContentDraft(nextText);
+    setSlashMenuOpen(false);
+    setSlashQuery('');
+    setSlashIndex(0);
+    window.setTimeout(() => {
+      ta.focus();
+      const pos = cleanedBefore.length + prefix.length + snippet.length;
+      ta.setSelectionRange(pos, pos);
+    }, 10);
+  };
+
+  const handleTurnNoteIntoStudio = async (targetMode: 'flashcards' | 'mindmap') => {
+    if (!userProfile || !activeNote || creatingStudioBridge) return;
+    setCreatingStudioBridge(true);
+    try {
+      const subj = subjectMap.get(activeNote.subjectId);
+      const cleanTitle = (titleDraft || activeNote.title || 'Study Note').trim();
+      const bodyText = (contentDraft || activeNote.contentMarkdown || '').trim();
+      const starterBullets = bodyText
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^[-*#>\s]+/, '').trim())
+        .filter((l) => l.length > 10 && !l.startsWith('|') && !l.startsWith('```'))
+        .slice(0, 4);
+
+      const newStudioId = await createStudioWorkspace(userProfile, {
+        title: `${cleanTitle} — Study Deck`,
+        subjectId: activeNote.subjectId || null,
+        subjectName: subj?.name || 'General',
+        materials: [
+          {
+            id: `mat_${Date.now().toString(36)}`,
+            kind: 'note',
+            refId: activeNote.id,
+            title: `${cleanTitle}.md`,
+            excerpt: bodyText.slice(0, 12000),
+          },
+        ],
+        strokes: [],
+        items: [],
+        mindmapNodes: [
+          {
+            id: 'root',
+            parentId: null,
+            label: cleanTitle,
+            notes: subj?.name || 'Generated from Notes',
+            x: 360,
+            y: 220,
+            color: 'cobalt',
+          },
+          ...starterBullets.map((b, i) => ({
+            id: `node_${i + 1}`,
+            parentId: 'root',
+            label: b.slice(0, 48),
+            notes: b,
+            x: 680,
+            y: 90 + i * 110,
+            color: (i % 2 === 0 ? 'emerald' : 'violet') as 'emerald' | 'violet',
+          })),
+        ],
+        flashcards:
+          starterBullets.length > 0
+            ? starterBullets.map((b, i) => ({
+                id: `fc_${Date.now().toString(36)}_${i}`,
+                front: `Explain key concept #${i + 1} from "${cleanTitle}"`,
+                back: b,
+                topic: subj?.name || cleanTitle,
+                sourceLabel: cleanTitle,
+                mastery: 'new' as const,
+              }))
+            : [
+                {
+                  id: `fc_${Date.now().toString(36)}_0`,
+                  front: `Summarize the core thesis of "${cleanTitle}"`,
+                  back: bodyText.slice(0, 260) || 'Add notes to build richer flashcards.',
+                  topic: subj?.name || cleanTitle,
+                  sourceLabel: cleanTitle,
+                  mastery: 'new' as const,
+                },
+              ],
+      });
+
+      setActiveStudioId(newStudioId);
+      setStudioMode(targetMode);
+      navigate('studio');
+      pushToast({
+        title:
+          targetMode === 'flashcards'
+            ? 'Created 3D Flashcard Deck from note'
+            : 'Created Mindmap Studio from note',
+        detail: 'Your note is attached as a live AI Co-Pilot source.',
+        tone: 'success',
+      });
+    } catch {
+      pushToast({ title: 'Could not launch Studio deck', tone: 'error' });
+    } finally {
+      setCreatingStudioBridge(false);
+    }
+  };
+
   if (activeNote) {
+    const qTree = treeFilter.trim().toLowerCase();
+    const generalNotes = notes.filter(
+      (n) =>
+        !n.subjectId &&
+        (!qTree || n.title.toLowerCase().includes(qTree))
+    );
+
     return (
       <div
         ref={editorContainerRef}
         onMouseUp={checkTextSelection}
         onKeyUp={checkTextSelection}
-        className="relative flex h-[calc(100vh-56px)] flex-col overflow-hidden bg-surface"
+        className="relative flex h-full min-h-0 overflow-hidden bg-surface"
       >
         {/* Floating Highlight-to-Ask Co-Pilot Pill */}
         {selectionPill && (
@@ -374,208 +614,548 @@ export function SubjectsNotesWorkspace() {
           </button>
         )}
 
-        {/* Top Studio Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle px-6 py-3">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => {
-                setActiveNoteId(null);
-                setSection('notes');
-              }}
-              className="flex items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-3 py-1.5 text-[12px] font-semibold text-primary hover:border-strong"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>All Notes</span>
-            </button>
+        {/* LEFT PANE: Collapsible Notion-Style Subject & Notes Tree */}
+        {treeOpen && (
+          <aside className="hidden w-[248px] shrink-0 flex-col border-r border-subtle bg-canvas/70 lg:flex">
+            <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-subtle px-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNoteId(null);
+                  setSection('subjects');
+                }}
+                className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-semibold text-secondary transition-colors hover:bg-surface hover:text-primary"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>All Subjects</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCreateNote(activeNote.subjectId)}
+                title="New Note"
+                className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-cobalt)] text-white shadow-2xs transition-opacity hover:opacity-95"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
-            <select
-              value={activeNote.subjectId}
-              onChange={(e) =>
-                authUid && void updateNote(authUid, activeNote.id, { subjectId: e.target.value })
-              }
-              className="rounded-lg border border-subtle bg-canvas px-2.5 py-1.5 text-[12px] font-semibold text-primary"
-            >
-              <option value="">General Subject</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+            <div className="border-b border-subtle p-2.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <input
+                  value={treeFilter}
+                  onChange={(e) => setTreeFilter(e.target.value)}
+                  placeholder="Filter notes..."
+                  className="w-full rounded-lg border border-subtle bg-surface py-1.5 pl-8 pr-2 text-[12px] text-primary placeholder:text-muted focus:border-[var(--accent-cobalt)] focus:outline-none"
+                />
+              </div>
+            </div>
 
-            <span className="flex items-center gap-1 text-[11.5px] text-muted">
-              <Check className="h-3.5 w-3.5 text-[var(--accent-emerald)]" />
-              {saveState === 'saving' ? 'Saving...' : 'Saved'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() =>
-                openAiDrawer({
-                  contextTitle: titleDraft,
-                  contextText: contentDraft,
-                  presetPrompt:
-                    'Summarize the key concepts in this note and quiz me on what could show up on a test.',
-                })
-              }
-              className="flex items-center gap-1.5 rounded-[9px] border border-[var(--accent-cobalt)]/35 bg-[var(--accent-cobalt-soft)] px-3 py-1.5 text-[12px] font-semibold text-[var(--accent-cobalt)]"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Ask Co-Pilot</span>
-            </button>
-
-            <div className="flex gap-0.5 rounded-lg border border-subtle bg-elevated p-0.5">
-              {(
-                [
-                  { id: 'edit', icon: Edit3, label: 'Write' },
-                  { id: 'split', icon: Columns2, label: 'Split' },
-                  { id: 'preview', icon: Eye, label: 'Read' },
-                ] as const
-              ).map((m) => {
-                const Icon = m.icon;
+            <div className="flex-1 space-y-1.5 overflow-y-auto p-2">
+              {subjects.map((subj) => {
+                const subjNotes = notes.filter(
+                  (n) =>
+                    n.subjectId === subj.id &&
+                    (!qTree || n.title.toLowerCase().includes(qTree))
+                );
+                const collapsed = Boolean(collapsedSubjects[subj.id]);
+                const style = SUBJECT_COLOR_STYLES[subj.color] ?? SUBJECT_COLOR_STYLES.cobalt;
                 return (
-                  <button
-                    key={m.id}
-                    onClick={() => setEditorMode(m.id)}
-                    className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-semibold transition-all duration-150 active:scale-[0.98] ${
-                      editorMode === m.id
-                        ? 'bg-surface text-primary shadow-xs'
-                        : 'text-muted hover:bg-surface/75 hover:text-[var(--accent-cobalt)] hover:shadow-2xs'
-                    }`}
-                  >
-                    <Icon className="h-3 w-3" />
-                    <span className="hidden sm:inline">{m.label}</span>
-                  </button>
+                  <div key={subj.id}>
+                    <div className="group flex items-center justify-between rounded-lg px-1.5 py-1 hover:bg-surface/80">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedSubjects((prev) => ({
+                            ...prev,
+                            [subj.id]: !prev[subj.id],
+                          }))
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      >
+                        {collapsed ? (
+                          <ChevronRight className="h-3 w-3 shrink-0 text-muted" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
+                        )}
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${style.dot}`} />
+                        <span className="truncate text-[12px] font-bold text-primary">
+                          {subj.name}
+                        </span>
+                        <span className="font-mono text-[10px] text-muted">
+                          {subjNotes.length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCreateNote(subj.id)}
+                        title={`New note in ${subj.name}`}
+                        className="rounded p-0.5 text-muted opacity-0 transition-opacity hover:text-[var(--accent-cobalt)] group-hover:opacity-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {!collapsed && (
+                      <div className="mt-0.5 space-y-0.5 pl-4">
+                        {subjNotes.length === 0 ? (
+                          <div className="px-2 py-1 text-[11px] text-muted">No notes yet</div>
+                        ) : (
+                          subjNotes.map((n) => {
+                            const isSelected = n.id === activeNote.id;
+                            return (
+                              <button
+                                key={n.id}
+                                type="button"
+                                onClick={() => setActiveNoteId(n.id)}
+                                className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors ${
+                                  isSelected
+                                    ? 'bg-[var(--accent-cobalt-soft)] font-semibold text-[var(--accent-cobalt)]'
+                                    : 'text-secondary hover:bg-surface hover:text-primary'
+                                }`}
+                              >
+                                <FileText className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                                <span data-no-translate="true" className="truncate">
+                                  {n.title || 'Untitled Note'}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
-            </div>
 
-            <button
-              onClick={async () => {
-                if (!authUid) return;
-                await deleteNote(authUid, activeNote.id);
-                setActiveNoteId(null);
-                setSection('notes');
-                pushToast({ title: 'Note deleted', tone: 'info' });
-              }}
-              className="rounded-lg border border-subtle p-1.5 text-muted hover:text-[var(--accent-rose)]"
-              title="Delete note"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Title, Tags & Linked Resources */}
-        <div className="border-b border-subtle bg-canvas/35 px-6 py-4">
-          <div className="mx-auto max-w-5xl space-y-2.5">
-            <input
-              value={titleDraft}
-              onChange={(e) => setTitleDraft(e.target.value)}
-              placeholder="Note title..."
-              className="w-full bg-transparent font-display text-2xl font-extrabold text-primary placeholder:text-muted focus:outline-none"
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              {activeNote.tags.map((t) => (
-                <span
-                  key={t}
-                  className="flex items-center gap-1 rounded-full border border-subtle bg-surface px-2.5 py-0.5 font-mono text-[11px] text-secondary"
-                >
-                  <Tag className="h-2.5 w-2.5 text-muted" />
-                  #{t}
-                  <button
-                    onClick={() =>
-                      authUid &&
-                      void updateNote(authUid, activeNote.id, {
-                        tags: activeNote.tags.filter((x) => x !== t),
-                      })
-                    }
-                    className="ml-0.5 text-muted hover:text-[var(--accent-rose)]"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-              <form onSubmit={handleAddTag}>
-                <input
-                  value={tagInput}
-                  onChange={(e) => setTagInput(e.target.value)}
-                  placeholder="+ #tag"
-                  className="w-24 rounded-full border border-dashed border-strong bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-primary placeholder:text-muted focus:border-[var(--accent-cobalt)] focus:outline-none"
-                />
-              </form>
-
-              {myLibrary.length > 0 && (
-                <select
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) void handleToggleLibraryLink(e.target.value);
-                  }}
-                  className="ml-auto rounded-lg border border-subtle bg-surface px-2.5 py-1 text-[11.5px] text-secondary"
-                >
-                  <option value="">+ Link Library PDF / Guide</option>
-                  {myLibrary.map((lib) => (
-                    <option key={lib.id} value={lib.id}>
-                      {lib.title}
-                    </option>
-                  ))}
-                </select>
+              {generalNotes.length > 0 && (
+                <div className="pt-1">
+                  <div className="px-2 py-1 font-mono text-[10px] font-bold uppercase text-muted">
+                    General Notes
+                  </div>
+                  <div className="space-y-0.5">
+                    {generalNotes.map((n) => {
+                      const isSelected = n.id === activeNote.id;
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => setActiveNoteId(n.id)}
+                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--accent-cobalt-soft)] font-semibold text-[var(--accent-cobalt)]'
+                              : 'text-secondary hover:bg-surface hover:text-primary'
+                          }`}
+                        >
+                          <FileText className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                          <span data-no-translate="true" className="truncate">
+                            {n.title || 'Untitled Note'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
             </div>
+          </aside>
+        )}
 
-            {(activeNote.linkedLibraryIds?.length ?? 0) > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {activeNote.linkedLibraryIds!.map((lid) => {
-                  const item = myLibrary.find((l) => l.id === lid);
-                  if (!item) return null;
+        {/* CENTER PANE: Editor Header + Meta + Markdown/KaTeX Split Canvas */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Compact 48px Studio Toolbar */}
+          <div className="flex min-h-[48px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-subtle px-4 py-1.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTreeOpen((v) => !v)}
+                title={treeOpen ? 'Hide notes sidebar' : 'Show notes sidebar'}
+                className="hidden h-8 w-8 items-center justify-center rounded-lg border border-subtle bg-canvas text-secondary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)] lg:flex"
+              >
+                <PanelLeft className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNoteId(null);
+                  setSection('notes');
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1.5 text-[12px] font-semibold text-primary hover:border-strong lg:hidden"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Notes</span>
+              </button>
+
+              <select
+                value={activeNote.subjectId}
+                onChange={(e) =>
+                  authUid && void updateNote(authUid, activeNote.id, { subjectId: e.target.value })
+                }
+                className="rounded-lg border border-subtle bg-canvas px-2.5 py-1 text-[12px] font-semibold text-primary"
+              >
+                <option value="">General Subject</option>
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+
+              <span className="flex items-center gap-1 text-[11.5px] text-muted">
+                <Check className="h-3.5 w-3.5 text-[var(--accent-emerald)]" />
+                {saveState === 'saving' ? 'Saving...' : 'Saved'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Quick Slash Block Insert Trigger */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlashQuery('');
+                    setSlashIndex(0);
+                    setSlashMenuOpen((o) => !o);
+                  }}
+                  className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-semibold transition-colors ${
+                    slashMenuOpen
+                      ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt)] text-white'
+                      : 'border-subtle bg-canvas text-primary hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]'
+                  }`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Insert</span>
+                  <kbd className="ml-0.5 rounded bg-elevated px-1 font-mono text-[9.5px] text-muted">
+                    /
+                  </kbd>
+                </button>
+
+                {slashMenuOpen && (
+                  <div className="axiom-panel absolute right-0 top-full z-40 mt-1.5 w-64 bg-surface p-1.5">
+                    <div className="px-2 py-1 font-mono text-[10px] font-bold uppercase text-muted">
+                      Slash Blocks {slashQuery ? `· "${slashQuery}"` : ''}
+                    </div>
+                    {filteredSlashCommands.map((cmd, idx) => {
+                      const Icon = cmd.icon;
+                      return (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            insertSlashSnippet(cmd.snippet);
+                          }}
+                          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                            idx === slashIndex
+                              ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                              : 'text-primary hover:bg-elevated'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0 text-[var(--accent-cobalt)]" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12px] font-semibold">{cmd.label}</div>
+                            <div className="truncate text-[10.5px] text-muted">{cmd.hint}</div>
+                          </div>
+                          <span className="font-mono text-[10px] text-muted">{cmd.command}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  openAiDrawer({
+                    contextTitle: titleDraft,
+                    contextText: contentDraft,
+                    presetPrompt:
+                      'Summarize the key concepts in this note and quiz me on what could show up on a test.',
+                  })
+                }
+                className="flex items-center gap-1 rounded-lg border border-[var(--accent-cobalt)]/35 bg-[var(--accent-cobalt-soft)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--accent-cobalt)] hover:bg-[var(--accent-cobalt)] hover:text-white"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Ask AI</span>
+              </button>
+
+              <div className="flex gap-0.5 rounded-lg border border-subtle bg-elevated p-0.5">
+                {(
+                  [
+                    { id: 'edit', icon: Edit3, label: 'Write' },
+                    { id: 'split', icon: Columns2, label: 'Split' },
+                    { id: 'preview', icon: Eye, label: 'Read' },
+                  ] as const
+                ).map((m) => {
+                  const Icon = m.icon;
                   return (
                     <button
-                      key={lid}
-                      onClick={() => {
-                        setActiveLibraryItemId(lid);
-                        navigate('library');
-                      }}
-                      className="flex items-center gap-1.5 rounded-md border border-[var(--accent-emerald)]/35 bg-[var(--accent-emerald-soft)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--accent-emerald)]"
+                      type="button"
+                      key={m.id}
+                      onClick={() => setEditorMode(m.id)}
+                      className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-semibold transition-all duration-150 ${
+                        editorMode === m.id
+                          ? 'bg-surface text-primary shadow-xs'
+                          : 'text-muted hover:text-[var(--accent-cobalt)]'
+                      }`}
                     >
-                      <BookOpen className="h-3 w-3" />
-                      <span>{item.title}</span>
+                      <Icon className="h-3 w-3" />
+                      <span className="hidden sm:inline">{m.label}</span>
                     </button>
                   );
                 })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setOutlineOpen((o) => !o)}
+                title={outlineOpen ? 'Hide Outline & Study Tools' : 'Show Outline & Study Tools'}
+                className={`hidden h-8 w-8 items-center justify-center rounded-lg border transition-colors xl:flex ${
+                  outlineOpen
+                    ? 'border-[var(--accent-cobalt)]/40 bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                    : 'border-subtle bg-canvas text-secondary hover:text-primary'
+                }`}
+              >
+                <ListTree className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!authUid) return;
+                  await deleteNote(authUid, activeNote.id);
+                  setActiveNoteId(null);
+                  setSection('notes');
+                  pushToast({ title: 'Note deleted', tone: 'info' });
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-subtle text-muted hover:border-[var(--accent-rose)]/40 hover:text-[var(--accent-rose)]"
+                title="Delete note"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Title & Tags Header */}
+          <div className="shrink-0 border-b border-subtle bg-canvas/35 px-6 py-3.5">
+            <div className="mx-auto max-w-4xl space-y-2">
+              <input
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                placeholder="Note title..."
+                className="w-full bg-transparent font-display text-[22px] font-extrabold tracking-tight text-primary placeholder:text-muted focus:outline-none"
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeNote.tags.map((t) => (
+                  <span
+                    key={t}
+                    className="flex items-center gap-1 rounded-full border border-subtle bg-surface px-2.5 py-0.5 font-mono text-[11px] text-secondary"
+                  >
+                    <Tag className="h-2.5 w-2.5 text-muted" />
+                    #{t}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        authUid &&
+                        void updateNote(authUid, activeNote.id, {
+                          tags: activeNote.tags.filter((x) => x !== t),
+                        })
+                      }
+                      className="ml-0.5 text-muted hover:text-[var(--accent-rose)]"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <form onSubmit={handleAddTag}>
+                  <input
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    placeholder="+ #tag"
+                    className="w-24 rounded-full border border-dashed border-strong bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-primary placeholder:text-muted focus:border-[var(--accent-cobalt)] focus:outline-none"
+                  />
+                </form>
+
+                {myLibrary.length > 0 && (
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) void handleToggleLibraryLink(e.target.value);
+                    }}
+                    className="ml-auto rounded-lg border border-subtle bg-surface px-2.5 py-1 text-[11.5px] text-secondary"
+                  >
+                    <option value="">+ Link Library PDF / Guide</option>
+                    {myLibrary.map((lib) => (
+                      <option key={lib.id} value={lib.id}>
+                        {lib.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Center Editor & Live KaTeX Split Preview */}
+          <div
+            className={`grid min-h-0 flex-1 overflow-hidden ${
+              editorMode === 'split'
+                ? 'md:grid-cols-2 md:divide-x md:divide-[var(--border-subtle)]'
+                : 'grid-cols-1'
+            }`}
+          >
+            {(editorMode === 'edit' || editorMode === 'split') && (
+              <textarea
+                ref={textareaRef}
+                value={contentDraft}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setContentDraft(val);
+                  const cursor = e.target.selectionStart ?? val.length;
+                  const lineBefore = val.slice(0, cursor).split('\n').pop() ?? '';
+                  const slashMatch = lineBefore.match(/^\/([a-z0-9]*)$/i);
+                  if (slashMatch) {
+                    setSlashQuery(slashMatch[1] || '');
+                    setSlashIndex(0);
+                    setSlashMenuOpen(true);
+                  } else if (slashMenuOpen) {
+                    setSlashMenuOpen(false);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (!slashMenuOpen || filteredSlashCommands.length === 0) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSlashIndex((i) => (i + 1) % filteredSlashCommands.length);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSlashIndex(
+                      (i) => (i - 1 + filteredSlashCommands.length) % filteredSlashCommands.length
+                    );
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    insertSlashSnippet(filteredSlashCommands[slashIndex].snippet);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSlashMenuOpen(false);
+                  }
+                }}
+                placeholder='Type "/" on a new line for LaTeX math, tables, checklists, or callouts...'
+                className={`h-full w-full resize-none bg-surface p-6 font-mono text-[13.5px] leading-relaxed text-primary placeholder:text-muted focus:outline-none ${
+                  editorMode === 'edit' ? 'mx-auto max-w-[74ch]' : ''
+                }`}
+              />
+            )}
+            {(editorMode === 'preview' || editorMode === 'split') && (
+              <div className="h-full overflow-y-auto bg-canvas/40 p-6">
+                <div
+                  data-no-translate="true"
+                  className={editorMode === 'preview' ? 'mx-auto max-w-[68ch]' : ''}
+                >
+                  <MarkdownView
+                    content={contentDraft || '*Start typing to preview formatted Markdown & LaTeX...*'}
+                  />
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Full-Width Editor & Preview */}
-        <div
-          className={`grid flex-1 overflow-hidden ${
-            editorMode === 'split'
-              ? 'md:grid-cols-2 md:divide-x md:divide-[var(--border-subtle)]'
-              : 'grid-cols-1'
-          }`}
-        >
-          {(editorMode === 'edit' || editorMode === 'split') && (
-            <textarea
-              value={contentDraft}
-              onChange={(e) => setContentDraft(e.target.value)}
-              placeholder="Write your notes in clean Markdown... Highlight any confusing phrase to ask Co-Pilot."
-              className={`h-full w-full resize-none bg-surface p-7 font-mono text-[13.5px] leading-relaxed text-primary placeholder:text-muted focus:outline-none ${
-                editorMode === 'edit' ? 'mx-auto max-w-4xl' : ''
-              }`}
-            />
-          )}
-          {(editorMode === 'preview' || editorMode === 'split') && (
-            <div className="h-full overflow-y-auto bg-canvas/40 p-7">
-              <div data-no-translate="true" className={editorMode === 'preview' ? 'mx-auto max-w-3xl' : ''}>
-                <MarkdownView
-                  content={contentDraft || '*Start typing to preview formatted Markdown...*'}
-                />
+        {/* RIGHT PANE: Collapsible Outline, Linked Readings & 1-Click Study Loop */}
+        {outlineOpen && (
+          <aside className="hidden w-[236px] shrink-0 flex-col justify-between overflow-y-auto border-l border-subtle bg-canvas/65 p-4 xl:flex">
+            <div className="space-y-5">
+              <div>
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
+                  Table of Contents
+                </div>
+                {outlineHeadings.length === 0 ? (
+                  <p className="mt-2 text-[11.5px] text-muted">
+                    Add <code className="rounded bg-elevated px-1">## Headings</code> to build a
+                    live outline.
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-1">
+                    {outlineHeadings.map((h, i) => (
+                      <li
+                        key={`${h.text}-${i}`}
+                        style={{ paddingLeft: `${(h.level - 1) * 10}px` }}
+                        className="truncate text-[12px] font-medium text-secondary"
+                      >
+                        {h.text}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {(activeNote.linkedLibraryIds?.length ?? 0) > 0 && (
+                <div className="border-t border-subtle pt-4">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Linked Readings
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {activeNote.linkedLibraryIds!.map((lid) => {
+                      const item = myLibrary.find((l) => l.id === lid);
+                      if (!item) return null;
+                      return (
+                        <button
+                          key={lid}
+                          type="button"
+                          onClick={() => {
+                            setActiveLibraryItemId(lid);
+                            navigate('library');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg border border-[var(--accent-emerald)]/30 bg-[var(--accent-emerald-soft)]/70 px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[var(--accent-emerald)] hover:opacity-90"
+                        >
+                          <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{item.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Connected Study Loop */}
+              <div className="border-t border-subtle pt-4">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
+                  Turn Into Study
+                </div>
+                <div className="mt-2 space-y-2">
+                  <button
+                    type="button"
+                    disabled={creatingStudioBridge}
+                    onClick={() => void handleTurnNoteIntoStudio('flashcards')}
+                    className="flex w-full items-center gap-2 rounded-xl bg-[var(--accent-cobalt)] px-3 py-2 text-[12px] font-semibold text-white shadow-xs transition-opacity hover:opacity-95 disabled:opacity-50"
+                  >
+                    {creatingStudioBridge ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Layers className="h-3.5 w-3.5" />
+                    )}
+                    <span>Make 3D Flashcards</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={creatingStudioBridge}
+                    onClick={() => void handleTurnNoteIntoStudio('mindmap')}
+                    className="flex w-full items-center gap-2 rounded-xl border border-subtle bg-surface px-3 py-2 text-[12px] font-semibold text-primary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)] disabled:opacity-50"
+                  >
+                    <GitBranch className="h-3.5 w-3.5 text-[var(--accent-emerald)]" />
+                    <span>Open as Mindmap</span>
+                  </button>
+                </div>
               </div>
             </div>
-          )}
-        </div>
+
+            <div className="mt-6 border-t border-subtle pt-3 font-mono text-[10.5px] text-muted tabular-nums">
+              {wordStats.words} words · ~{wordStats.mins} min read
+            </div>
+          </aside>
+        )}
       </div>
     );
   }

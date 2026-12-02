@@ -11,10 +11,14 @@ import {
   MessageSquare,
   Moon,
   Palette,
+  PanelLeft,
+  Play,
+  Plus,
   Search,
   Settings,
   Sparkles,
   Sun,
+  Timer,
   Users,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -43,11 +47,18 @@ export function CommandPalette() {
     setActiveNoteId,
     setActiveLibraryItemId,
     setActiveChatId,
+    setActiveStudioId,
+    triggerQuickAction,
+    focusRunning,
+    setFocusRunning,
+    sidebarMode,
+    toggleSidebarRail,
     notes,
     myProjects,
     myLibrary,
     tasks,
     chatRooms,
+    studios,
   } = useCampusStore();
 
   const [query, setQuery] = useState('');
@@ -92,6 +103,10 @@ export function CommandPalette() {
       { id: 'nav-proj', group: 'Pages', label: 'Project Vault', sublabel: 'Manage projects & portfolio visibility', icon: FolderKanban, run: closeAnd(() => navigate('projects')) },
       { id: 'nav-prof', group: 'Pages', label: 'My Portfolio & Student Profile', sublabel: 'Public showcase & Print-to-PDF export', icon: Award, run: closeAnd(() => navigate('profile')) },
       { id: 'act-ai', group: 'Actions', label: 'Open akademiai Co-Pilot (⌘J)', sublabel: 'Ask questions, hold Ctrl+Shift+G for voice, or edit workspace', icon: Sparkles, run: closeAnd(() => openAiDrawer()) },
+      { id: 'act-focus', group: 'Actions', label: focusRunning ? 'Pause Focus Sprint Timer' : 'Start 25m Focus Sprint Timer', sublabel: 'Stays pinned in your sidebar rail across every tab', icon: focusRunning ? Timer : Play, run: closeAnd(() => setFocusRunning(!focusRunning)) },
+      { id: 'act-new-note', group: 'Actions', label: 'Create New Study Note', sublabel: 'Open a blank Markdown + KaTeX note in Subjects & Notes', icon: Plus, run: closeAnd(() => triggerQuickAction('new_note')) },
+      { id: 'act-new-event', group: 'Actions', label: 'Schedule New Calendar Event', sublabel: 'Jump to Calendar & open event creator', icon: Plus, run: closeAnd(() => triggerQuickAction('new_event')) },
+      { id: 'act-rail', group: 'Actions', label: 'Toggle Slim / Expanded Sidebar Rail (Ctrl+\\)', sublabel: 'Switch between full-bleed 64px icon rail and 224px sidebar', icon: PanelLeft, run: closeAnd(() => toggleSidebarRail(sidebarMode === 'slim')) },
       { id: 'act-diag', group: 'Actions', label: 'Open Preferences', sublabel: 'Appearance, color palettes & account', icon: Settings, run: closeAnd(() => setSettingsOpen(true)) },
       { id: 'act-theme', group: 'Actions', label: `Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`, icon: theme === 'light' ? Moon : Sun, run: closeAnd(() => toggleTheme()) },
       ...COLOR_PALETTES.map((p) => ({
@@ -168,6 +183,20 @@ export function CommandPalette() {
       });
     });
 
+    studios.slice(0, 6).forEach((st) => {
+      list.push({
+        id: `studio-${st.id}`,
+        group: 'Visual Studios & Decks',
+        label: st.title,
+        sublabel: `${st.subjectName} · ${(st.flashcards || []).length} flashcards · ${(st.mindmapNodes || []).length} nodes`,
+        icon: Palette,
+        run: closeAnd(() => {
+          setActiveStudioId(st.id);
+          navigate('studio');
+        }),
+      });
+    });
+
     return list;
   }, [
     notes,
@@ -175,14 +204,21 @@ export function CommandPalette() {
     myProjects,
     tasks,
     chatRooms,
+    studios,
     theme,
+    focusRunning,
+    sidebarMode,
     navigate,
     openAiDrawer,
     setActiveChatId,
     setActiveLibraryItemId,
     setActiveNoteId,
+    setActiveStudioId,
     setCommandPaletteOpen,
     setSettingsOpen,
+    setFocusRunning,
+    toggleSidebarRail,
+    triggerQuickAction,
     toggleTheme,
     setPalette,
   ]);

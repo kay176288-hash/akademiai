@@ -6,7 +6,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   GraduationCap,
+  GripVertical,
   Pencil,
   Plus,
   Trash2,
@@ -20,8 +22,13 @@ import {
   deleteTimetableSlot,
   todayYMD,
   updateCalendarEvent,
+  updateTask,
 } from '../../services/firestoreService';
-import { buildGoogleCalendarUrl } from '../../services/integrationsService';
+import {
+  buildGoogleCalendarUrl,
+  generateWorkspaceIcs,
+  triggerTextFileDownload,
+} from '../../services/integrationsService';
 import { useCampusStore } from '../../store/useCampusStore';
 import type { DayOfWeek, EventCategory, SubjectColor, TimetableSlot } from '../../types';
 import { getLanguageSpec, translate } from '../../utils/i18n';
@@ -103,6 +110,77 @@ export function CalendarTimetable() {
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [slotModalOpen, setSlotModalOpen] = useState(false);
+
+  // Notion Calendar / Cron drag-and-drop rescheduling & task time-blocking
+  const [dragItem, setDragItem] = useState<
+    { kind: 'event'; eventId: string } | { kind: 'task'; taskId: string } | null
+  >(null);
+  const [dragHoverKey, setDragHoverKey] = useState<string | null>(null);
+
+  const handleDropOnHourSlot = async (targetYmd: string, hour: number) => {
+    setDragHoverKey(null);
+    if (!authUid || !dragItem) return;
+    const startH = Math.min(22, Math.max(7, hour));
+    const startStr = `${String(startH).padStart(2, '0')}:00`;
+
+    if (dragItem.kind === 'event') {
+      const ev = events.find((e) => e.id === dragItem.eventId);
+      setDragItem(null);
+      if (!ev) return;
+      const oldStart = parseTimeToMinutes(ev.startTime, 9 * 60);
+      const oldEnd = parseTimeToMinutes(ev.endTime, oldStart + 60);
+      const durMin = Math.max(30, oldEnd - oldStart);
+      const newEndMin = Math.min(23 * 60 + 30, startH * 60 + durMin);
+      const endStr = `${String(Math.floor(newEndMin / 60)).padStart(2, '0')}:${String(
+        newEndMin % 60
+      ).padStart(2, '0')}`;
+      await updateCalendarEvent(authUid, ev.id, {
+        date: targetYmd,
+        startTime: startStr,
+        endTime: endStr,
+      });
+      pushToast({
+        title: `Moved "${ev.title}"`,
+        detail: `${targetYmd} · ${startStr}–${endStr}`,
+        tone: 'success',
+      });
+    } else {
+      const tk = tasks.find((t) => t.id === dragItem.taskId);
+      setDragItem(null);
+      if (!tk) return;
+      const endH = Math.min(23, startH + 1);
+      const endStr = `${String(endH).padStart(2, '0')}:00`;
+      await addCalendarEvent(authUid, {
+        title: tk.title,
+        category: 'focus_block',
+        date: targetYmd,
+        startTime: startStr,
+        endTime: endStr,
+        subjectId: tk.subjectId || null,
+        linkedUniversityId: null,
+        notes: 'Time-blocked from task list',
+        completed: false,
+      });
+      if (!tk.dueDate) {
+        await updateTask(authUid, tk.id, { dueDate: targetYmd });
+      }
+      pushToast({
+        title: `Time-blocked "${tk.title}"`,
+        detail: `${targetYmd} · ${startStr}–${endStr}`,
+        tone: 'success',
+      });
+    }
+  };
+
+  const handleExportIcs = () => {
+    const ics = generateWorkspaceIcs({ timetable, events });
+    triggerTextFileDownload('akademiai-schedule.ics', ics, 'text/calendar');
+    pushToast({
+      title: 'Exported akademiai-schedule.ics',
+      detail: 'Import directly into Google Calendar, Apple Calendar, or Outlook.',
+      tone: 'success',
+    });
+  };
 
   // Close open modals on Escape
   useEffect(() => {
@@ -878,8 +956,73 @@ export function CalendarTimetable() {
           (entriesByDate.get(d.ymd) ?? []).some((it) => it.source === 'task')
         );
 
+        const openTasksList = tasks.filter((t) => t.status !== 'done');
+
         return (
-          <div className="axiom-card overflow-hidden">
+          <div className="grid gap-4 xl:grid-cols-[232px_minmax(0,1fr)]">
+            {/* Left Notion-Calendar Rail: Unscheduled Tasks Time-Blocking + .ics Export */}
+            <aside className="axiom-card hidden flex-col justify-between p-3.5 xl:flex">
+              <div className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
+                      Drag Tasks to Schedule
+                    </span>
+                    <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-bold text-secondary tabular-nums">
+                      {openTasksList.length}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-secondary">
+                    Drag any open task or existing event onto an hour slot to time-block it.
+                  </p>
+
+                  <div className="mt-2.5 max-h-[420px] space-y-1.5 overflow-y-auto pr-0.5">
+                    {openTasksList.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-subtle bg-canvas/70 px-3 py-4 text-center text-[11.5px] text-muted">
+                        All tasks done! Drag any event on the grid to reschedule it.
+                      </div>
+                    ) : (
+                      openTasksList.slice(0, 14).map((tk) => (
+                        <div
+                          key={tk.id}
+                          draggable
+                          onDragStart={() => setDragItem({ kind: 'task', taskId: tk.id })}
+                          onDragEnd={() => {
+                            setDragItem(null);
+                            setDragHoverKey(null);
+                          }}
+                          className="group flex cursor-grab items-center gap-2 rounded-xl border border-subtle bg-canvas px-2.5 py-2 text-left transition-all hover:border-[var(--accent-cobalt)] hover:bg-surface active:cursor-grabbing"
+                          title="Drag onto an hour slot on the week grid"
+                        >
+                          <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-[var(--accent-cobalt)]" />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[12px] font-semibold text-primary">
+                              {tk.title}
+                            </div>
+                            <div className="font-mono text-[10px] text-muted">
+                              {tk.dueDate ? `Due ${tk.dueDate}` : 'Unscheduled'}
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 border-t border-subtle pt-3">
+                <button
+                  type="button"
+                  onClick={handleExportIcs}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-subtle bg-canvas px-3 py-2 text-[12px] font-semibold text-primary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[var(--accent-emerald)]" />
+                  <span>Export Google / .ics</span>
+                </button>
+              </div>
+            </aside>
+
+            <div className="axiom-card min-w-0 overflow-hidden">
             <div className="overflow-x-auto">
               <div className="min-w-[760px]">
                 {/* Sticky Day Column Headers */}
@@ -997,21 +1140,41 @@ export function CalendarTimetable() {
                             isToday ? 'bg-[var(--accent-cobalt-soft)]/15' : ''
                           }`}
                         >
-                          {/* Clickable Hour Slots */}
-                          {WEEK_HOURS.map((hr) => (
-                            <button
-                              key={hr}
-                              type="button"
-                              onClick={() => openNewEventAt(day.ymd, hr)}
-                              style={{ height: HOUR_ROW_PX }}
-                              className="group block w-full border-b border-subtle/60 text-left transition-colors hover:bg-[var(--accent-cobalt-soft)]/35"
-                              title={`Click to add event at ${String(hr).padStart(2, '0')}:00`}
-                            >
-                              <span className="ml-1.5 mt-1 hidden rounded bg-[var(--accent-cobalt)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white group-hover:inline-block">
-                                + {String(hr).padStart(2, '0')}:00
-                              </span>
-                            </button>
-                          ))}
+                          {/* Clickable & Drag-Droppable Hour Slots */}
+                          {WEEK_HOURS.map((hr) => {
+                            const slotKey = `${day.ymd}_${hr}`;
+                            const isHoveringDrop = dragHoverKey === slotKey;
+                            return (
+                              <button
+                                key={hr}
+                                type="button"
+                                onClick={() => openNewEventAt(day.ymd, hr)}
+                                onDragOver={(e) => {
+                                  if (!dragItem) return;
+                                  e.preventDefault();
+                                  if (dragHoverKey !== slotKey) setDragHoverKey(slotKey);
+                                }}
+                                onDragLeave={() => {
+                                  if (dragHoverKey === slotKey) setDragHoverKey(null);
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  void handleDropOnHourSlot(day.ymd, hr);
+                                }}
+                                style={{ height: HOUR_ROW_PX }}
+                                className={`group block w-full border-b border-subtle/60 text-left transition-colors ${
+                                  isHoveringDrop
+                                    ? 'bg-[var(--accent-cobalt-soft)] ring-1 ring-inset ring-[var(--accent-cobalt)]'
+                                    : 'hover:bg-[var(--accent-cobalt-soft)]/35'
+                                }`}
+                                title={`Click or drop here to schedule at ${String(hr).padStart(2, '0')}:00`}
+                              >
+                                <span className="ml-1.5 mt-1 hidden rounded bg-[var(--accent-cobalt)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white group-hover:inline-block">
+                                  + {String(hr).padStart(2, '0')}:00
+                                </span>
+                              </button>
+                            );
+                          })}
 
                           {/* Live Current-Time Indicator Line */}
                           {isToday && nowOffsetPx !== null && (
@@ -1067,15 +1230,26 @@ export function CalendarTimetable() {
                               <button
                                 key={ev.id}
                                 type="button"
+                                draggable={Boolean(ev.rawEventId)}
+                                onDragStart={(e) => {
+                                  e.stopPropagation();
+                                  if (ev.rawEventId) {
+                                    setDragItem({ kind: 'event', eventId: ev.rawEventId });
+                                  }
+                                }}
+                                onDragEnd={() => {
+                                  setDragItem(null);
+                                  setDragHoverKey(null);
+                                }}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   if (ev.rawEventId) openEditEvent(ev.rawEventId);
                                 }}
                                 style={{ top: topPx + 1, height: heightPx }}
-                                className={`absolute inset-x-1 z-10 overflow-hidden rounded-lg border border-black/10 px-2 py-1 text-left shadow-xs transition-all hover:z-30 hover:ring-2 hover:ring-[var(--accent-cobalt)] ${categoryPillClass(
+                                className={`absolute inset-x-1 z-10 cursor-grab overflow-hidden rounded-lg border border-black/10 px-2 py-1 text-left shadow-xs transition-all hover:z-30 hover:ring-2 hover:ring-[var(--accent-cobalt)] active:cursor-grabbing ${categoryPillClass(
                                   ev.category
                                 )} ${ev.completed ? 'opacity-65' : ''}`}
-                                title={`Click to edit: ${ev.title} (${ev.timeLabel})`}
+                                title={`Click to edit or drag to move: ${ev.title} (${ev.timeLabel})`}
                               >
                                 <div className="font-mono text-[9.5px] font-semibold opacity-85 tabular-nums">
                                   {ev.timeLabel}
@@ -1097,6 +1271,7 @@ export function CalendarTimetable() {
                 </div>
               </div>
             </div>
+          </div>
           </div>
         );
       })()}

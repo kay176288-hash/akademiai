@@ -169,10 +169,18 @@ export function CampusTopBar() {
     { label: translate(language, 'topbar.newRoom'), icon: Users, action: 'new_room' },
   ];
 
+  const isRoomsRoute =
+    activeRoute === 'rooms' ||
+    activeRoute === 'community' ||
+    activeRoute === 'feed' ||
+    activeRoute === 'chat';
+
   return (
     <header
       ref={barRef}
-      className="no-print sticky top-0 z-50 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-subtle bg-surface/95 px-3 backdrop-blur-md sm:gap-4 sm:px-6"
+      className={`no-print sticky top-0 z-50 h-[52px] shrink-0 items-center justify-between gap-2 border-b border-subtle bg-surface/95 px-3 backdrop-blur-md sm:gap-3 sm:px-5 ${
+        isRoomsRoute ? 'flex lg:hidden' : 'flex'
+      }`}
     >
       {/* Left: Mobile Menu / Expand Sidebar Toggle + Tactile Inline Search Bar */}
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">

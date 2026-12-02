@@ -7,6 +7,7 @@ import { CampusSidebar } from './components/CampusSidebar';
 import { CampusTopBar } from './components/CampusTopBar';
 import { CommandPalette } from './components/CommandPalette';
 import { IncomingCallOverlay } from './components/IncomingCallOverlay';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { ToastStack } from './components/ToastStack';
 import { UiLanguageSync } from './components/UiLanguageSync';
@@ -82,7 +83,13 @@ export function App() {
     setStudios,
     setPendingStudioInvites,
     setActiveStudioId,
+    activeNoteId,
     clearSignedOutData,
+    sidebarMode,
+    toggleSidebarRail,
+    focusRunning,
+    tickFocusTimer,
+    pushToast,
   } = useCampusStore();
 
   const prefersReducedMotion = useReducedMotion();
@@ -110,6 +117,43 @@ export function App() {
     void analyticsPromise;
     unlockCallAudio();
   }, []);
+
+  // Global cross-tab Pomodoro Focus Timer ticker
+  useEffect(() => {
+    if (!focusRunning) return;
+    const id = window.setInterval(() => {
+      const finished = tickFocusTimer();
+      if (finished) {
+        pushToast({
+          title: 'Focus session complete',
+          detail: 'Nice work — take a short break before the next sprint.',
+          tone: 'success',
+        });
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [focusRunning, tickFocusTimer, pushToast]);
+
+  // Global keyboard shortcut: Ctrl+\ / Cmd+\ toggles slim/expanded app rail
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault();
+        const isDeep =
+          activeRoute === 'rooms' ||
+          activeRoute === 'community' ||
+          activeRoute === 'feed' ||
+          activeRoute === 'chat' ||
+          activeRoute === 'notes' ||
+          activeRoute === 'calendar' ||
+          activeRoute === 'studio';
+        const currentlySlim = sidebarMode === 'slim' || (sidebarMode === 'auto' && isDeep);
+        toggleSidebarRail(currentlySlim);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeRoute, sidebarMode, toggleSidebarRail]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -332,20 +376,29 @@ export function App() {
       ? 'rooms'
       : activeRoute;
 
+  const isFullHeightCanvas =
+    normalizedRouteKey === 'rooms' ||
+    normalizedRouteKey === 'studio' ||
+    (normalizedRouteKey === 'notes' && Boolean(activeNoteId));
+
   return (
     <div className="flex h-screen overflow-hidden bg-canvas text-primary">
       <CampusSidebar />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pb-[58px] lg:pb-0">
         <CampusTopBar />
-        <main className="print-full-width flex-1 overflow-y-auto">
+        <main
+          className={`print-full-width min-h-0 flex-1 ${
+            isFullHeightCanvas ? 'overflow-hidden' : 'overflow-y-auto'
+          }`}
+        >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={normalizedRouteKey}
-              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 5 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="h-full"
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -3 }}
+              transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full min-h-0"
             >
               {renderPage()}
             </motion.div>
@@ -353,6 +406,7 @@ export function App() {
         </main>
       </div>
 
+      <MobileBottomNav />
       {needsOnboarding && <OnboardingModal />}
       <UiLanguageSync />
       <IncomingCallOverlay />

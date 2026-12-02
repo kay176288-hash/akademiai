@@ -3,6 +3,8 @@ import {
   BookOpen,
   Check,
   Compass,
+  Copy,
+  CornerUpLeft,
   Download,
   ExternalLink,
   FileText,
@@ -37,6 +39,7 @@ import {
   Sparkles,
   Sticker,
   Trash2,
+  Upload,
   UserCheck,
   UserCircle,
   UserMinus,
@@ -110,6 +113,7 @@ import {
 } from '../../utils/fileHelpers';
 import { getLanguageSpec, translate } from '../../utils/i18n';
 import { RoomCallStage, type CallReactionBurst } from './RoomCallStage';
+import { RoomImageLightbox } from './RoomImageLightbox';
 
 const ROOM_COLOR_STYLES: Record<
   RoomBadgeColor,
@@ -346,7 +350,38 @@ export function RoomsHub() {
   const [callExpanded, setCallExpanded] = useState(false);
   const [roomsFullScreen, setRoomsFullScreen] = useState(false);
   const [mobileRoomsNavOpen, setMobileRoomsNavOpen] = useState(false);
+  const [dmSearchQuery, setDmSearchQuery] = useState('');
+  const [dmFolderTab, setDmFolderTab] = useState<'all' | 'pinned'>('all');
+  const [pinnedDmIds, setPinnedDmIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('akademiai_pinned_dms');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [replyTarget, setReplyTarget] = useState<{
+    id: string;
+    senderName: string;
+    excerpt: string;
+  } | null>(null);
+  const [isDragOverChat, setIsDragOverChat] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; fileName: string } | null>(
+    null
+  );
   const [reactionBursts, setReactionBursts] = useState<CallReactionBurst[]>([]);
+
+  const togglePinDm = useCallback((dmId: string) => {
+    setPinnedDmIds((prev) => {
+      const next = prev.includes(dmId) ? prev.filter((id) => id !== dmId) : [dmId, ...prev];
+      try {
+        localStorage.setItem('akademiai_pinned_dms', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
   const [respondingRoomInviteId, setRespondingRoomInviteId] = useState<string | null>(null);
   const locale = getLanguageSpec(language).speechLocale;
 
@@ -1157,7 +1192,12 @@ export function RoomsHub() {
     setSending(true);
     const photoUrl = pendingPhoto?.dataUrl ?? null;
     const card = pendingCard;
+    const quotePrefix = replyTarget
+      ? `> **${replyTarget.senderName}:** ${replyTarget.excerpt.replace(/\s+/g, ' ').slice(0, 120)}\n\n`
+      : '';
+    const finalContent = text ? `${quotePrefix}${text}` : quotePrefix.trim();
     if (!overrideContent) setDraft('');
+    setReplyTarget(null);
     setPendingPhoto(null);
     setPendingCard(null);
     setEmojiMenuOpen(false);
@@ -1180,7 +1220,7 @@ export function RoomsHub() {
         senderUid: userProfile.uid,
         senderName: userProfile.name,
         senderBadge: badge,
-        content: text,
+        content: finalContent,
         channel,
         imageUrl: photoUrl,
         sharedCard: card,
@@ -1425,7 +1465,7 @@ export function RoomsHub() {
   );
 
   return (
-    <div className="h-[calc(100vh-64px)] w-full overflow-hidden">
+    <div className="h-full min-h-0 w-full overflow-hidden">
       <div className="relative flex h-full w-full overflow-hidden bg-surface">
         {/* Mobile Backdrop when Rooms Nav Drawer is open */}
         {mobileRoomsNavOpen && (
@@ -1439,7 +1479,7 @@ export function RoomsHub() {
             LEFT COMPOSITE SIDEBAR (Room Rail + Middle List + Pinned User Dock)
            ================================================================ */}
         <div
-          className={`fixed inset-y-0 left-0 top-16 z-40 flex w-[292px] shrink-0 flex-col border-r border-subtle bg-canvas transition-transform duration-200 ease-out md:static md:top-0 md:z-auto md:w-[296px] md:translate-x-0 md:bg-canvas/75 ${
+          className={`fixed bottom-[58px] left-0 top-[52px] z-40 flex w-[292px] shrink-0 flex-col border-r border-subtle bg-canvas transition-transform duration-200 ease-out md:static md:bottom-0 md:top-0 md:z-auto md:w-[304px] md:translate-x-0 md:bg-canvas/75 ${
             mobileRoomsNavOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
           }`}
         >
@@ -1675,15 +1715,51 @@ export function RoomsHub() {
                 </>
               ) : spaceMode === 'home' ? (
                 <>
-                  {/* Top Search Conversation Button */}
-                  <div className="border-b border-subtle p-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setFinderOpen(true)}
-                      className="flex w-full items-center rounded-lg bg-elevated px-2.5 py-1.5 text-left text-[12px] font-medium text-muted transition-colors hover:bg-subtle hover:text-primary"
-                    >
-                      {translate(language, 'rooms.findConversation')}
-                    </button>
+                  {/* Top Telegram-Style Instant Filter & New Chat */}
+                  <div className="space-y-2 border-b border-subtle p-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <div className="relative min-w-0 flex-1">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                        <input
+                          value={dmSearchQuery}
+                          onChange={(e) => setDmSearchQuery(e.target.value)}
+                          placeholder={translate(language, 'rooms.findConversation')}
+                          className="w-full rounded-lg border border-subtle bg-elevated/80 py-1.5 pl-8 pr-2 text-[12px] text-primary placeholder:text-muted focus:border-[var(--accent-cobalt)] focus:bg-surface focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinderOpen(true)}
+                        title="Start new conversation"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-subtle bg-surface text-secondary transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1 rounded-lg bg-elevated/70 p-0.5 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setDmFolderTab('all')}
+                        className={`flex-1 rounded-md py-1 transition-colors ${
+                          dmFolderTab === 'all'
+                            ? 'bg-surface text-primary shadow-2xs'
+                            : 'text-secondary hover:text-primary'
+                        }`}
+                      >
+                        All ({dmRooms.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDmFolderTab('pinned')}
+                        className={`flex-1 rounded-md py-1 transition-colors ${
+                          dmFolderTab === 'pinned'
+                            ? 'bg-surface text-primary shadow-2xs'
+                            : 'text-secondary hover:text-primary'
+                        }`}
+                      >
+                        Pinned ({dmRooms.filter((d) => pinnedDmIds.includes(d.id)).length})
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex-1 space-y-3 overflow-y-auto p-2">
@@ -1724,74 +1800,126 @@ export function RoomsHub() {
                         </button>
                       </div>
 
-                      {dmRooms.length === 0 ? (
-                        <p className="rounded-xl border border-dashed border-subtle bg-canvas/70 px-3 py-3 text-center text-[11.5px] text-muted">
-                          {translate(language, 'rooms.noMessagesYet')}
-                        </p>
-                      ) : (
-                        <div className="space-y-0.5">
-                          {dmRooms.map((dm) => {
+                      {(() => {
+                        const q = dmSearchQuery.trim().toLowerCase();
+                        const visibleDms = dmRooms
+                          .filter((dm) => {
+                            if (dmFolderTab === 'pinned' && !pinnedDmIds.includes(dm.id))
+                              return false;
+                            if (!q) return true;
                             const other = getDmOther(dm);
-                            const selected =
-                              homeView === 'dm' && activeConversation?.id === dm.id;
-                            const hasCall = Boolean(
-                              dm.activeCall && dm.activeCall.participantUids.length > 0
-                            );
                             return (
-                              <div
-                                key={dm.id}
-                                className={`group flex items-center justify-between gap-2 rounded-xl px-2 py-1.5 transition-all duration-150 ${
-                                  selected
-                                    ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
-                                    : 'text-secondary hover:bg-elevated hover:text-primary'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveChatId(dm.id);
-                                    setHomeView('dm');
-                                  }}
-                                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                                >
-                                  <AvatarWithPresence
-                                    name={other.name}
-                                    avatarUrl={other.avatarUrl}
-                                    status={other.status}
-                                    size="sm"
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <div data-no-translate="true" className="truncate text-[12.5px] font-semibold text-primary">
-                                      {other.name}
-                                    </div>
-                                    {(other.activityText || other.status === 'idle') && (
-                                      <div className="truncate text-[10.5px] text-muted">
-                                        {other.activityText || STATUS_META[other.status].label}
-                                      </div>
-                                    )}
-                                  </div>
-                                </button>
+                              other.name.toLowerCase().includes(q) ||
+                              other.handle.toLowerCase().includes(q) ||
+                              (dm.lastMessageText || '').toLowerCase().includes(q)
+                            );
+                          })
+                          .sort((a, b) => {
+                            const ap = pinnedDmIds.includes(a.id) ? 0 : 1;
+                            const bp = pinnedDmIds.includes(b.id) ? 0 : 1;
+                            return ap - bp;
+                          });
 
-                                <div className="flex shrink-0 items-center gap-1">
-                                  {hasCall && (
-                                    <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
-                                  )}
+                        if (visibleDms.length === 0) {
+                          return (
+                            <p className="rounded-xl border border-dashed border-subtle bg-canvas/70 px-3 py-3 text-center text-[11.5px] text-muted">
+                              {dmFolderTab === 'pinned'
+                                ? 'No pinned chats yet. Hover a DM to pin it.'
+                                : translate(language, 'rooms.noMessagesYet')}
+                            </p>
+                          );
+                        }
+
+                        return (
+                          <div className="space-y-0.5">
+                            {visibleDms.map((dm) => {
+                              const other = getDmOther(dm);
+                              const selected =
+                                homeView === 'dm' && activeConversation?.id === dm.id;
+                              const isPinned = pinnedDmIds.includes(dm.id);
+                              const hasCall = Boolean(
+                                dm.activeCall && dm.activeCall.participantUids.length > 0
+                              );
+                              return (
+                                <div
+                                  key={dm.id}
+                                  className={`group flex items-center justify-between gap-1.5 rounded-xl px-2 py-1.5 transition-all duration-150 ${
+                                    selected
+                                      ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                                      : 'text-secondary hover:bg-elevated hover:text-primary'
+                                  }`}
+                                >
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      setHiddenDmIds((prev) => [...prev, dm.id])
-                                    }
-                                    title="Close conversation"
-                                    className="rounded p-0.5 text-muted opacity-0 transition-opacity hover:text-primary group-hover:opacity-100"
+                                    onClick={() => {
+                                      setActiveChatId(dm.id);
+                                      setHomeView('dm');
+                                      setReplyTarget(null);
+                                      setMobileRoomsNavOpen(false);
+                                    }}
+                                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                                   >
-                                    <X className="h-3 w-3" />
+                                    <AvatarWithPresence
+                                      name={other.name}
+                                      avatarUrl={other.avatarUrl}
+                                      status={other.status}
+                                      size="sm"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span
+                                          data-no-translate="true"
+                                          className="truncate text-[12.5px] font-semibold text-primary"
+                                        >
+                                          {other.name}
+                                        </span>
+                                        {Boolean(dm.lastMessageAt) && (
+                                          <span className="shrink-0 font-mono text-[9.5px] text-muted">
+                                            {formatShortTime(dm.lastMessageAt, locale)}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="truncate text-[10.5px] text-muted">
+                                        {dm.lastMessageText ||
+                                          other.activityText ||
+                                          STATUS_META[other.status].label}
+                                      </div>
+                                    </div>
                                   </button>
+
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    {hasCall && (
+                                      <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => togglePinDm(dm.id)}
+                                      title={isPinned ? 'Unpin chat' : 'Pin chat to top'}
+                                      className={`rounded p-0.5 transition-opacity hover:text-[var(--accent-cobalt)] ${
+                                        isPinned
+                                          ? 'text-[var(--accent-cobalt)] opacity-100'
+                                          : 'text-muted opacity-0 group-hover:opacity-100'
+                                      }`}
+                                    >
+                                      <Pin className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setHiddenDmIds((prev) => [...prev, dm.id])
+                                      }
+                                      title="Close conversation"
+                                      className="rounded p-0.5 text-muted opacity-0 transition-opacity hover:text-primary group-hover:opacity-100"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </>
@@ -2980,7 +3108,35 @@ export function RoomsHub() {
           /* ================================================================
              DM OR ROOM CHAT VIEW + LIVE CALL STAGE (Matching Images 1 & 2!)
              ================================================================ */
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isDragOverChat) setIsDragOverChat(true);
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget === e.target) setIsDragOverChat(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOverChat(false);
+              const file = e.dataTransfer?.files?.[0];
+              if (file) void handlePickFile(file);
+            }}
+            className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface"
+          >
+            {isDragOverChat && (
+              <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent-cobalt)] bg-[var(--bg-surface)]/92 backdrop-blur-xs">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]">
+                  <Upload className="h-6 w-6" />
+                </div>
+                <div className="mt-2.5 font-display text-[15px] font-bold text-primary">
+                  Drop file or photo to attach
+                </div>
+                <p className="mt-0.5 text-[12px] text-secondary">
+                  Images, PDFs, or study documents are ready to send instantly
+                </p>
+              </div>
+            )}
             {/* Conversation Top Bar */}
             <header className="relative flex min-w-0 items-center justify-between gap-2 border-b border-subtle px-3 py-2.5 sm:px-4">
               <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-2.5">
@@ -3423,24 +3579,23 @@ export function RoomsHub() {
 
                                 {msg.imageUrl && (
                                   <div className="mt-2 inline-block max-w-sm overflow-hidden rounded-xl border border-subtle bg-canvas">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        openFileSafely(
-                                          msg.imageUrl!,
-                                          `image-${msg.id.slice(-6)}.jpg`,
-                                          'image/jpeg'
-                                        )
-                                      }
-                                      className="block w-full text-left focus:outline-none"
-                                      title="Open image in new tab"
-                                    >
-                                      <img
-                                        src={msg.imageUrl}
-                                        alt="Attachment"
-                                        className="max-h-72 w-auto object-contain transition-opacity hover:opacity-95"
-                                      />
-                                    </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setLightboxImage({
+                                            url: msg.imageUrl!,
+                                            fileName: `image-${msg.id.slice(-6)}.jpg`,
+                                          })
+                                        }
+                                        className="block w-full text-left focus:outline-none"
+                                        title="View full image"
+                                      >
+                                        <img
+                                          src={msg.imageUrl}
+                                          alt="Attachment"
+                                          className="max-h-72 w-auto object-contain transition-opacity hover:opacity-95"
+                                        />
+                                      </button>
                                     <div className="flex items-center justify-end gap-1.5 border-t border-subtle bg-surface/90 px-2.5 py-1.5">
                                       <button
                                         type="button"
@@ -3604,7 +3759,7 @@ export function RoomsHub() {
                                 )}
                               </div>
 
-                              {/* Hover Message Action Bar */}
+                              {/* Hover Message Action Bar (Telegram & Discord Speed!) */}
                               <div className="absolute -top-2.5 right-2 hidden items-center gap-0.5 rounded-lg border border-subtle bg-surface p-0.5 shadow-sm group-hover:flex">
                                 <button
                                   type="button"
@@ -3618,6 +3773,36 @@ export function RoomsHub() {
                                 >
                                   <Smile className="h-3.5 w-3.5" />
                                 </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReplyTarget({
+                                      id: msg.id,
+                                      senderName: msg.senderName,
+                                      excerpt:
+                                        msg.content ||
+                                        msg.sharedCard?.title ||
+                                        (msg.imageUrl ? 'Photo attachment' : 'Message'),
+                                    })
+                                  }
+                                  title="Reply"
+                                  className="rounded p-1 text-secondary hover:bg-elevated hover:text-[var(--accent-cobalt)]"
+                                >
+                                  <CornerUpLeft className="h-3.5 w-3.5" />
+                                </button>
+                                {msg.content && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void navigator.clipboard?.writeText(msg.content);
+                                      pushToast({ title: 'Message copied', tone: 'info' });
+                                    }}
+                                    title="Copy text"
+                                    className="rounded p-1 text-secondary hover:bg-elevated hover:text-primary"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -3687,6 +3872,31 @@ export function RoomsHub() {
 
                 {/* Bottom Message Composer Bar (Matching Images 1 & 2!) */}
                 <div className="relative border-t border-subtle px-4 py-3">
+                  {/* Telegram-Style Quote Reply Banner */}
+                  {replyTarget && (
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--accent-cobalt)]/35 bg-[var(--accent-cobalt-soft)]/55 px-3 py-1.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[var(--accent-cobalt)]" />
+                        <div className="min-w-0 text-[12px]">
+                          <span className="font-bold text-[var(--accent-cobalt)]">
+                            Replying to {replyTarget.senderName}
+                          </span>
+                          <p className="truncate text-[11.5px] text-secondary">
+                            {replyTarget.excerpt}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReplyTarget(null)}
+                        className="rounded-md p-1 text-muted hover:bg-surface hover:text-primary"
+                        aria-label="Cancel reply"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
                   {/* Attachment Previews */}
                   {(pendingPhoto || pendingCard) && (
                     <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -3881,7 +4091,7 @@ export function RoomsHub() {
                     />
 
                     <div className="flex shrink-0 items-center gap-1">
-                      <div className="relative">
+                      <div className="relative hidden sm:block">
                         {fileHoverOpen && (
                           <div className="pointer-events-none absolute -top-9 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border border-subtle bg-surface px-2.5 py-1 text-[11px] font-semibold text-primary shadow-md">
                             {translate(language, 'rooms.attachFile')}
@@ -4063,6 +4273,71 @@ export function RoomsHub() {
                             );
                           })}
                         </div>
+                      </div>
+                      <div className="border-t border-subtle pt-3">
+                        <div className="mb-2 font-mono text-[10px] font-bold uppercase text-muted">
+                          Shared Media &amp; Study Cards
+                        </div>
+                        {(() => {
+                          const sharedMedia = messages.filter((m) => m.imageUrl || m.sharedCard);
+                          if (sharedMedia.length === 0) {
+                            return (
+                              <p className="text-[11.5px] text-muted">
+                                Photos, notes, and files shared here appear automatically.
+                              </p>
+                            );
+                          }
+                          return (
+                            <div className="space-y-1.5">
+                              {sharedMedia.slice(-6).reverse().map((m) =>
+                                m.imageUrl ? (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setLightboxImage({
+                                        url: m.imageUrl!,
+                                        fileName: `image-${m.id.slice(-6)}.jpg`,
+                                      })
+                                    }
+                                    className="flex w-full items-center gap-2 rounded-lg border border-subtle bg-surface p-1.5 text-left transition-colors hover:border-[var(--accent-cobalt)]"
+                                  >
+                                    <img
+                                      src={m.imageUrl}
+                                      alt="Shared"
+                                      className="h-9 w-9 shrink-0 rounded-md object-cover"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="truncate text-[11.5px] font-semibold text-primary">
+                                        Photo by {m.senderName}
+                                      </div>
+                                      <div className="text-[10px] text-muted">
+                                        {formatShortTime(m.createdAt, locale)}
+                                      </div>
+                                    </div>
+                                  </button>
+                                ) : m.sharedCard ? (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => void handleOpenSharedCard(m.sharedCard!)}
+                                    className="flex w-full items-center gap-2 rounded-lg border border-subtle bg-surface px-2 py-1.5 text-left transition-colors hover:border-[var(--accent-cobalt)]"
+                                  >
+                                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent-cobalt)]" />
+                                    <div className="min-w-0">
+                                      <div className="truncate text-[11.5px] font-semibold text-primary">
+                                        {m.sharedCard.title}
+                                      </div>
+                                      <div className="font-mono text-[9.5px] uppercase text-muted">
+                                        {m.sharedCard.type}
+                                      </div>
+                                    </div>
+                                  </button>
+                                ) : null
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                   )}
@@ -4656,6 +4931,7 @@ export function RoomsHub() {
           </div>
         </div>
       )}
+      <RoomImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 }

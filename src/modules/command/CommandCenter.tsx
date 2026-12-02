@@ -16,9 +16,13 @@ import {
   FolderKanban,
   Layers,
   MessageSquare,
+  Pause,
   Pencil,
+  Play,
   Plus,
+  RotateCcw,
   Sparkles,
+  Timer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -98,6 +102,10 @@ export function CommandCenter() {
     setActiveStudioId,
     pendingQuickAction,
     clearPendingQuickAction,
+    focusSecondsLeft,
+    focusRunning,
+    setFocusRunning,
+    resetFocusTimer,
     pushToast,
   } = useCampusStore();
 
@@ -354,6 +362,32 @@ export function CommandCenter() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Interactive Cross-Tab Pomodoro Focus Sprint */}
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-subtle bg-surface px-2.5 py-1 text-[12px] font-semibold text-primary shadow-2xs">
+            <Timer className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+            <span className="font-mono tabular-nums">
+              {`${String(Math.floor(Math.max(0, focusSecondsLeft) / 60)).padStart(2, '0')}:${String(
+                Math.max(0, focusSecondsLeft) % 60
+              ).padStart(2, '0')}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setFocusRunning(!focusRunning)}
+              title={focusRunning ? 'Pause Focus Sprint' : 'Start 25m Focus Sprint'}
+              className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)] transition-colors hover:bg-[var(--accent-cobalt)] hover:text-white"
+            >
+              {focusRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => resetFocusTimer()}
+              title="Reset Focus Timer"
+              className="flex h-6 w-6 items-center justify-center rounded-lg text-muted hover:bg-elevated hover:text-primary"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          </div>
+
           <div className="inline-flex items-center gap-1.5 rounded-xl border border-subtle bg-surface px-3 py-1.5 text-[12px] font-semibold text-primary shadow-2xs">
             <Flame className="h-3.5 w-3.5 text-[var(--accent-orange)]" />
             <span className="tabular-nums">{studyMomentum.streak}d streak</span>

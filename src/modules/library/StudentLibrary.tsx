@@ -9,6 +9,7 @@ import {
   FileText,
   Globe,
   Highlighter,
+  Layers,
   Link2,
   Loader2,
   Lock,
@@ -26,6 +27,7 @@ import { MarkdownView } from '../../components/MarkdownView';
 import { explainWithAI } from '../../services/aiEngine';
 import {
   createLibraryItem,
+  createStudioWorkspace,
   deleteLibraryItem,
   savePublicLibraryItemToMyShelf,
   toggleLibraryUpvote,
@@ -69,10 +71,15 @@ export function StudentLibrary() {
     aiSettings,
     tripGroqCircuitBreaker,
     openAiDrawer,
+    setActiveStudioId,
+    setStudioMode,
+    navigate,
     pendingQuickAction,
     clearPendingQuickAction,
     pushToast,
   } = useCampusStore();
+
+  const [convertingToDeck, setConvertingToDeck] = useState(false);
 
   const [shelfTab, setShelfTab] = useState<'my_shelf' | 'campus'>('my_shelf');
   const [search, setSearch] = useState('');
@@ -302,7 +309,7 @@ export function StudentLibrary() {
     );
 
     return (
-      <div className="flex h-[calc(100vh-56px)] flex-col overflow-hidden bg-canvas">
+      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-canvas">
         {/* Reader Top Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle bg-surface px-5 py-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -601,11 +608,107 @@ export function StudentLibrary() {
               </div>
             )}
 
-            {/* Highlight & Note Clips */}
+            {/* Highlight & Note Clips + Connected Study Loop */}
             <div className="space-y-3">
-              <div className="flex items-center gap-1.5 font-mono text-[10.5px] font-bold uppercase text-muted">
-                <Highlighter className="h-3.5 w-3.5 text-[var(--accent-amber)]" />
-                <span>Highlight & Note Clips ({openItem.clips.length})</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-mono text-[10.5px] font-bold uppercase text-muted">
+                  <Highlighter className="h-3.5 w-3.5 text-[var(--accent-amber)]" />
+                  <span>Highlight &amp; Note Clips ({openItem.clips.length})</span>
+                </div>
+                {userProfile && (
+                  <button
+                    type="button"
+                    disabled={convertingToDeck}
+                    onClick={async () => {
+                      if (!userProfile || convertingToDeck) return;
+                      setConvertingToDeck(true);
+                      try {
+                        const subj = subjects.find((s) => s.id === openItem.subjectId);
+                        const clipsCards = openItem.clips.map((c, idx) => ({
+                          id: `fc_clip_${Date.now().toString(36)}_${idx}`,
+                          front: c.note
+                            ? `${c.note} (${c.pageRef})`
+                            : `Recall key passage from "${openItem.title}" (${c.pageRef})`,
+                          back: c.quote || c.note,
+                          topic: subj?.name || openItem.category || 'Library',
+                          sourceLabel: `${openItem.title} · ${c.pageRef}`,
+                          mastery: 'new' as const,
+                        }));
+
+                        const fallbackText =
+                          openItem.contentMarkdown || openItem.description || openItem.title;
+                        const newStudioId = await createStudioWorkspace(userProfile, {
+                          title: `${openItem.title} — Clips Deck`,
+                          subjectId: openItem.subjectId || null,
+                          subjectName: subj?.name || openItem.category || 'Library',
+                          materials: [
+                            {
+                              id: `mat_lib_${Date.now().toString(36)}`,
+                              kind: 'library',
+                              refId: openItem.id,
+                              title: openItem.title,
+                              excerpt: [
+                                fallbackText,
+                                ...openItem.clips.map((c) => `${c.pageRef}: ${c.quote} — ${c.note}`),
+                              ]
+                                .filter(Boolean)
+                                .join('\n\n')
+                                .slice(0, 12000),
+                            },
+                          ],
+                          strokes: [],
+                          items: [],
+                          mindmapNodes: [
+                            {
+                              id: 'root',
+                              parentId: null,
+                              label: openItem.title,
+                              notes: openItem.category,
+                              x: 360,
+                              y: 220,
+                              color: 'cobalt',
+                            },
+                          ],
+                          flashcards:
+                            clipsCards.length > 0
+                              ? clipsCards
+                              : [
+                                  {
+                                    id: `fc_lib_${Date.now().toString(36)}`,
+                                    front: `What are the main takeaways from "${openItem.title}"?`,
+                                    back: fallbackText.slice(0, 260),
+                                    topic: subj?.name || openItem.category || 'Library',
+                                    sourceLabel: openItem.title,
+                                    mastery: 'new',
+                                  },
+                                ],
+                        });
+                        setActiveLibraryItemId(null);
+                        setActiveStudioId(newStudioId);
+                        setStudioMode('flashcards');
+                        navigate('studio');
+                        pushToast({
+                          title: 'Created 3D Flashcards from Library',
+                          detail: `${Math.max(1, clipsCards.length)} card${clipsCards.length === 1 ? '' : 's'} ready to drill in Studio.`,
+                          tone: 'success',
+                        });
+                      } catch {
+                        pushToast({ title: 'Could not convert to Flashcards', tone: 'error' });
+                      } finally {
+                        setConvertingToDeck(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-cobalt)] px-2.5 py-1 text-[11px] font-semibold text-white shadow-2xs transition-opacity hover:opacity-95 disabled:opacity-50"
+                    title="Turn your highlight clips directly into a 3D SM-2 Flashcard deck"
+                  >
+                    {convertingToDeck ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Layers className="h-3 w-3" />
+                    )}
+                    <span>→ 3D Flashcards</span>
+                  </button>
+                )}
               </div>
 
               {isOwner && (
@@ -863,30 +966,58 @@ export function StudentLibrary() {
                     {item.title}
                   </h3>
                   <p className="mt-1 line-clamp-2 text-[12.5px] text-secondary">
-                    {item.description || 'Click to open inside the Split-Pane Reader.'}
+                    {item.description ||
+                      (item.contentMarkdown
+                        ? item.contentMarkdown
+                            .replace(/[#>*`[\]()$_]/g, ' ')
+                            .replace(/\s+/g, ' ')
+                            .trim()
+                            .slice(0, 140)
+                        : item.clips[0]?.quote ||
+                          (item.fileUrl && item.fileUrl.startsWith('http')
+                            ? (() => {
+                                try {
+                                  return `Linked resource · ${new URL(item.fileUrl).hostname}`;
+                                } catch {
+                                  return `${item.category} study resource`;
+                                }
+                              })()
+                            : `${item.category} · ${item.resourceType.replace('_', ' ')}`))}
                   </p>
 
-                  {shelfTab === 'my_shelf' && (
-                    <div className="mt-3 flex items-center gap-2 font-mono text-[10.5px] text-muted">
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-semibold uppercase ${
-                          item.readingStatus === 'finished'
-                            ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
-                            : item.readingStatus === 'reading'
-                              ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
-                              : 'bg-elevated text-secondary'
-                        }`}
-                      >
-                        {item.readingStatus.replace('_', ' ')}
-                      </span>
-                      <span>
-                        p.{item.currentPage}/{item.totalPages}
-                      </span>
-                      <span>
-                        · {item.clips.length} {item.clips.length === 1 ? 'clip' : 'clips'}
-                      </span>
-                    </div>
-                  )}
+                  {shelfTab === 'my_shelf' && (() => {
+                    const cardPct = Math.min(
+                      100,
+                      Math.round((item.currentPage / Math.max(1, item.totalPages)) * 100)
+                    );
+                    return (
+                      <div className="mt-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted tabular-nums">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-semibold uppercase ${
+                              item.readingStatus === 'finished'
+                                ? 'bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]'
+                                : item.readingStatus === 'reading'
+                                  ? 'bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                                  : 'bg-elevated text-secondary'
+                            }`}
+                          >
+                            {item.readingStatus.replace('_', ' ')}
+                          </span>
+                          <span>
+                            p.{item.currentPage}/{item.totalPages} · {item.clips.length}{' '}
+                            {item.clips.length === 1 ? 'clip' : 'clips'}
+                          </span>
+                        </div>
+                        <div className="h-1 overflow-hidden rounded-full bg-[var(--border-subtle)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent-emerald)] transition-all"
+                            style={{ width: `${item.readingStatus === 'finished' ? 100 : cardPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-subtle pt-3">

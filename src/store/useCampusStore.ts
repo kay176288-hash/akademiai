@@ -132,6 +132,7 @@ interface CampusState {
   activeRoute: CampusRoute;
   publicProfileHandle: string | null;
   sidebarCollapsed: boolean;
+  sidebarMode: 'auto' | 'expanded' | 'slim';
   mobileSidebarOpen: boolean;
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
@@ -174,6 +175,8 @@ interface CampusState {
   openPublicProfile: (handle: string) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebarCollapsed: () => void;
+  setSidebarMode: (mode: 'auto' | 'expanded' | 'slim') => void;
+  toggleSidebarRail: (currentlySlim: boolean) => void;
   setMobileSidebarOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -297,6 +300,7 @@ export const useCampusStore = create<CampusState>()(
       activeRoute: initialUrl.route,
       publicProfileHandle: initialUrl.publicHandle,
       sidebarCollapsed: false,
+      sidebarMode: 'auto',
       mobileSidebarOpen: false,
       commandPaletteOpen: false,
       settingsOpen: false,
@@ -318,7 +322,7 @@ export const useCampusStore = create<CampusState>()(
       activeSharedProject: null,
       activeCallRoomId: null,
       pendingJoinCall: null,
-      calendarSubView: 'month',
+      calendarSubView: 'week',
       communitySubTab: 'feed',
       activeStudioId: initialUrl.studioId,
       studioMode: 'whiteboard',
@@ -393,6 +397,9 @@ export const useCampusStore = create<CampusState>()(
 
       setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
       toggleSidebarCollapsed: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+      setSidebarMode: (sidebarMode) => set({ sidebarMode, sidebarCollapsed: false }),
+      toggleSidebarRail: (currentlySlim) =>
+        set({ sidebarMode: currentlySlim ? 'expanded' : 'slim', sidebarCollapsed: false }),
       setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
       setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
       setSettingsOpen: (open) => set({ settingsOpen: open }),
@@ -611,6 +618,7 @@ export const useCampusStore = create<CampusState>()(
         language: s.language,
         aiSettings: s.aiSettings,
         focusPresetMinutes: s.focusPresetMinutes,
+        sidebarMode: s.sidebarMode,
         guideDismissed: s.guideDismissed,
         desktopNotificationsEnabled: s.desktopNotificationsEnabled,
       }),
