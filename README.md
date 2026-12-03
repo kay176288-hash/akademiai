@@ -19,6 +19,7 @@ An all-in-one academic workspace, visual study studio, real-time study rooms, ca
 
 - React 19, TypeScript, Vite 6, Tailwind CSS v4, Framer Motion, Zustand
 - Firebase Authentication, Cloud Firestore, Firebase Hosting
+- Cloudflare Workers Edge API (KV Cloud Storage & Plan Quotas, Encrypted AI Proxy, Realtime TURN Relay)
 - WebRTC peer-to-peer Voice/Video & Screen Sharing
 
 ## Getting Started
@@ -26,7 +27,7 @@ An all-in-one academic workspace, visual study studio, real-time study rooms, ca
 ```bash
 npm install
 cp .env.example .env.local
-# Fill in your Firebase & AI API keys in .env.local
+# Configure Firebase Web keys & VITE_EDGE_API_URL in .env.local
 npm run dev
 ```
 
