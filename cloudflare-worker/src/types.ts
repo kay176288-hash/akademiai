@@ -147,6 +147,16 @@ export interface UpgradeRequestDoc {
   updatedAt: string;
 }
 
+export interface SiteAnnouncementDoc {
+  id: string;
+  message: string;
+  tone: 'info' | 'success' | 'warning';
+  ctaLabel?: string;
+  ctaUrl?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export interface KVBlobMetadata {
   ownerUid: string;
   originalName: string;

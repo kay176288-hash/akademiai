@@ -82,6 +82,7 @@ export function resolveRouteFromPathname(pathname: string): {
     return { route: 'command', publicHandle: null, studioId: null };
   }
   if (pathname.startsWith('/profile')) return { route: 'profile', publicHandle: null, studioId: null };
+  if (pathname.startsWith('/admin')) return { route: 'admin', publicHandle: null, studioId: null };
   return { route: 'command', publicHandle: null, studioId: null };
 }
 

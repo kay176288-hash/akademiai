@@ -20,6 +20,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Sun,
   Users,
@@ -93,6 +94,11 @@ const ROUTE_HELP: Record<CampusRoute, { page: string; summary: string }> = {
     summary:
       'Your shareable student portfolio (/u/handle) with custom background banner, photo positioning, Honors, Projects, Blogs, and Print-to-PDF export.',
   },
+  admin: {
+    page: 'Founder Admin Panel',
+    summary:
+      'Owner-only console to monitor students, approve Plus/Pro storage upgrades, moderate cloud files, and publish live campus announcements.',
+  },
 };
 
 type TopBarMenuKey = 'new' | 'help' | 'settings' | 'profile';
@@ -115,6 +121,7 @@ export function CampusTopBar() {
     setMobileSidebarOpen,
     setCommandPaletteOpen,
     setSettingsOpen,
+    storageUsage,
     openAiDrawer,
     pushToast,
   } = useCampusStore();
@@ -553,6 +560,19 @@ export function CampusTopBar() {
                     <Settings className="h-4 w-4 text-muted" />
                     <span>{translate(language, 'topbar.settings')}</span>
                   </button>
+                  {storageUsage?.isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        navigate('admin');
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12.5px] font-semibold text-[var(--accent-emerald)] transition-colors hover:bg-[var(--accent-emerald-soft)]"
+                    >
+                      <ShieldCheck className="h-4 w-4" />
+                      <span>Admin Panel</span>
+                    </button>
+                  )}
                 </div>
                 <div className="border-t border-subtle pt-1">
                   <button

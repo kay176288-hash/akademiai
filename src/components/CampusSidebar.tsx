@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Sun,
   Timer,
@@ -138,6 +139,9 @@ export function CampusSidebar() {
 
   const utilityItems: NavItem[] = [
     { id: 'profile', label: translate(language, 'nav.portfolio'), icon: Award },
+    ...(storageUsage?.isOwner
+      ? [{ id: 'admin' as CampusRoute, label: 'Admin Panel', icon: ShieldCheck }]
+      : []),
   ];
 
   const renderNavButton = (item: NavItem, slimMode: boolean) => {

@@ -172,12 +172,12 @@ export function SettingsDrawer() {
                       type="button"
                       onClick={() => {
                         setSettingsOpen(false);
-                        openUpgradeModal(null, 'owner');
+                        navigate('admin');
                       }}
                       className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--accent-emerald)]/35 bg-[var(--accent-emerald-soft)] py-1.5 text-[12px] font-semibold text-[var(--accent-emerald)] hover:brightness-95"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
-                      <span>Open Owner Billing Console</span>
+                      <span>Open Founder Admin Panel</span>
                     </button>
                   )}
                 </div>

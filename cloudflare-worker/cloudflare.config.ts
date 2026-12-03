@@ -18,7 +18,7 @@ export default {
   },
   vars: {
     FIREBASE_PROJECT_ID: 'axiom-campus',
-    ADMIN_EMAILS: 'j40610024@gmail.com,mirsulton.2004@gmail.com',
+    ADMIN_EMAILS: 'j40610024@gmail.com,kay176288@gmail.com,mirsulton.2004@gmail.com',
   },
   kv_namespaces: [
     {

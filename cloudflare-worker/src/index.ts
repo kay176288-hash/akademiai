@@ -2,10 +2,12 @@ import { AuthError, verifyFirebaseIdToken } from './firebaseAuth';
 import {
   addFileToUserQuota,
   consumeDailyAiQuota,
+  dismissUpgradeRequest,
   formatBytesCompact,
   getDailyAiUsed,
   getPlanCatalog,
   getPlanSpec,
+  getSiteAnnouncement,
   getUserPlan,
   getUserQuota,
   getUserUpgradeRequest,
@@ -15,6 +17,7 @@ import {
   recordUserEmailIndex,
   removeFileFromUserQuota,
   resolveUidByEmail,
+  setSiteAnnouncement,
   setUserPlan,
   submitUserUpgradeRequest,
 } from './plans';
@@ -236,10 +239,11 @@ async function handleGetStorageUsage(
   const backend = getActiveStorageBackend(env);
   await recordUserEmailIndex(env, user);
 
-  const [plan, quota, pendingUpgrade] = await Promise.all([
+  const [plan, quota, pendingUpgrade, announcement] = await Promise.all([
     getUserPlan(env, user.uid),
     getUserQuota(env, user.uid),
     getUserUpgradeRequest(env, user.uid),
+    getSiteAnnouncement(env),
   ]);
   const spec = getPlanSpec(plan, hasR2);
   const catalog = getPlanCatalog(hasR2);
@@ -261,6 +265,7 @@ async function handleGetStorageUsage(
       aiDailyLimit: spec.aiDailyLimit,
       isOwner: isOwnerUser(user, env),
       pendingUpgrade,
+      announcement,
       files: quota.files,
       plans: [catalog.free, catalog.plus, catalog.pro],
     },
@@ -804,6 +809,76 @@ async function handleAdminSetPlan(
   );
 }
 
+interface AdminDismissBody {
+  uid?: string;
+}
+
+async function handleAdminDismissRequest(
+  request: Request,
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers
+): Promise<Response> {
+  if (!isOwnerUser(user, env)) {
+    return jsonResponse({ error: 'Owner permissions required.' }, 403, corsHeaders);
+  }
+  const body = await readBoundedJson<AdminDismissBody>(request, 4096);
+  const uid = typeof body.uid === 'string' ? body.uid.trim() : '';
+  if (!uid) {
+    return jsonResponse({ error: 'Missing student UID.' }, 400, corsHeaders);
+  }
+  const dismissed = await dismissUpgradeRequest(env, uid);
+  return jsonResponse({ ok: true, dismissed, uid }, 200, corsHeaders);
+}
+
+interface AdminAnnouncementBody {
+  message?: string;
+  tone?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+}
+
+async function handleAdminSetAnnouncement(
+  request: Request,
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers
+): Promise<Response> {
+  if (!isOwnerUser(user, env)) {
+    return jsonResponse({ error: 'Owner permissions required.' }, 403, corsHeaders);
+  }
+  const body = await readBoundedJson<AdminAnnouncementBody>(request, 8192);
+  const msg = typeof body.message === 'string' ? body.message.trim().slice(0, 280) : '';
+  if (!msg) {
+    await setSiteAnnouncement(env, null);
+    return jsonResponse({ ok: true, announcement: null }, 200, corsHeaders);
+  }
+  const tone =
+    body.tone === 'success' || body.tone === 'warning' || body.tone === 'info'
+      ? body.tone
+      : 'info';
+  const ctaUrlRaw = typeof body.ctaUrl === 'string' ? body.ctaUrl.trim() : '';
+  const ctaUrl =
+    ctaUrlRaw.startsWith('https://') || ctaUrlRaw.startsWith('http://')
+      ? ctaUrlRaw.slice(0, 240)
+      : undefined;
+  const ctaLabel =
+    ctaUrl && typeof body.ctaLabel === 'string' && body.ctaLabel.trim()
+      ? body.ctaLabel.trim().slice(0, 40)
+      : undefined;
+
+  const saved = await setSiteAnnouncement(env, {
+    id: crypto.randomUUID().slice(0, 10),
+    message: msg,
+    tone,
+    ctaLabel,
+    ctaUrl,
+    updatedAt: new Date().toISOString(),
+    updatedBy: user.email || user.uid,
+  });
+  return jsonResponse({ ok: true, announcement: saved }, 200, corsHeaders);
+}
+
 /* ===================================================
    3. SECURE AI PROXY HANDLERS (TIER-ENFORCED)
    =================================================== */
@@ -1143,6 +1218,19 @@ export default {
         const user = await requireUser(request, env);
         uidForLog = user.uid;
         response = await handleAdminSetPlan(request, env, user, corsHeaders);
+      } else if (path === '/api/admin/dismiss-request' && method === 'POST') {
+        const user = await requireUser(request, env);
+        uidForLog = user.uid;
+        response = await handleAdminDismissRequest(request, env, user, corsHeaders);
+      } else if (path === '/api/admin/announcement' && method === 'POST') {
+        const user = await requireUser(request, env);
+        uidForLog = user.uid;
+        response = await handleAdminSetAnnouncement(request, env, user, corsHeaders);
+      } else if (path === '/api/announcement' && method === 'GET') {
+        const announcement = await getSiteAnnouncement(env);
+        response = jsonResponse({ announcement }, 200, corsHeaders, {
+          'Cache-Control': 'no-store',
+        });
       } else if (path === '/api/ai/gemini' && method === 'POST') {
         const user = await requireUser(request, env);
         uidForLog = user.uid;

@@ -10,9 +10,11 @@ import { IncomingCallOverlay } from './components/IncomingCallOverlay';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PlansUpgradeModal } from './components/PlansUpgradeModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import { SiteAnnouncementBanner } from './components/SiteAnnouncementBanner';
 import { ToastStack } from './components/ToastStack';
 import { UiLanguageSync } from './components/UiLanguageSync';
 import { VoiceCommandPill } from './components/VoiceCommandPill';
+import { AdminPanel } from './modules/admin/AdminPanel';
 import { AuthGate } from './modules/auth/AuthGate';
 import { EmailVerificationGate } from './modules/auth/EmailVerificationGate';
 import { OnboardingModal } from './modules/auth/OnboardingModal';
@@ -370,6 +372,8 @@ export function App() {
         return <ProjectVault />;
       case 'profile':
         return <StudentProfilePortfolio />;
+      case 'admin':
+        return <AdminPanel />;
       case 'command':
       default:
         return <CommandCenter />;
@@ -391,6 +395,7 @@ export function App() {
       <CampusSidebar />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pb-[58px] lg:pb-0">
         <CampusTopBar />
+        <SiteAnnouncementBanner />
         <main
           className={`print-full-width min-h-0 flex-1 ${
             isFullHeightCanvas ? 'overflow-hidden' : 'overflow-y-auto'

@@ -50,7 +50,8 @@ export type CampusRoute =
   | 'notes'
   | 'projects'
   | 'integrations'
-  | 'profile';
+  | 'profile'
+  | 'admin';
 
 export interface ConnectedAppsConfig {
   googleCalendarUrl?: string;

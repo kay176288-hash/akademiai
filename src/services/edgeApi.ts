@@ -47,6 +47,16 @@ export interface UpgradeRequestDoc {
   updatedAt: string;
 }
 
+export interface SiteAnnouncementDoc {
+  id: string;
+  message: string;
+  tone: 'info' | 'success' | 'warning';
+  ctaLabel?: string;
+  ctaUrl?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export interface StorageUsageSnapshot {
   uid: string;
   email: string | null;
@@ -63,6 +73,7 @@ export interface StorageUsageSnapshot {
   aiDailyLimit: number;
   isOwner: boolean;
   pendingUpgrade: UpgradeRequestDoc | null;
+  announcement: SiteAnnouncementDoc | null;
   files: CloudFileRecord[];
   plans: PlanSpec[];
 }
@@ -77,6 +88,22 @@ export interface AdminBillingOverview {
     updatedBy: string;
     note?: string;
   }>;
+  userUsage: Record<
+    string,
+    {
+      plan: PlanId;
+      usedBytes: number;
+      quotaBytes: number;
+      fileCount: number;
+      updatedAt: string;
+    }
+  >;
+  allFiles: Array<CloudFileRecord & { ownerUid: string }>;
+  totalCloudBytes: number;
+  totalCloudFiles: number;
+  storageCapacityBytes: number;
+  storageBackend: 'r2' | 'kv' | 'none';
+  announcement: SiteAnnouncementDoc | null;
 }
 
 export interface EdgeCapabilities {
@@ -408,15 +435,61 @@ export async function requestPlanUpgrade(
 }
 
 export async function fetchAdminBillingOverview(): Promise<AdminBillingOverview> {
-  const res = await edgeAuthFetch('/api/admin/billing', { method: 'GET' }, 12_000);
-  const json = (await res.json().catch(() => ({}))) as AdminBillingOverview & { error?: string };
+  const res = await edgeAuthFetch('/api/admin/billing', { method: 'GET' }, 15_000);
+  const json = (await res.json().catch(() => ({}))) as Partial<AdminBillingOverview> & { error?: string };
   if (!res.ok) {
-    throw new EdgeApiError(json.error || 'Could not load owner billing overview.', res.status);
+    throw new EdgeApiError(json.error || 'Could not load owner admin overview.', res.status);
   }
   return {
     requests: Array.isArray(json.requests) ? json.requests : [],
     paidUsers: Array.isArray(json.paidUsers) ? json.paidUsers : [],
+    userUsage: json.userUsage && typeof json.userUsage === 'object' ? json.userUsage : {},
+    allFiles: Array.isArray(json.allFiles) ? json.allFiles : [],
+    totalCloudBytes: Number(json.totalCloudBytes) || 0,
+    totalCloudFiles: Number(json.totalCloudFiles) || 0,
+    storageCapacityBytes: Number(json.storageCapacityBytes) || 1024 * 1024 * 1024,
+    storageBackend: json.storageBackend ?? 'kv',
+    announcement: json.announcement ?? null,
   };
+}
+
+export async function adminDismissUpgradeRequest(uid: string): Promise<boolean> {
+  const res = await edgeAuthFetch(
+    '/api/admin/dismiss-request',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uid }),
+    },
+    10_000
+  );
+  return res.ok;
+}
+
+export async function adminSetSiteAnnouncement(params: {
+  message: string;
+  tone?: 'info' | 'success' | 'warning';
+  ctaLabel?: string;
+  ctaUrl?: string;
+}): Promise<SiteAnnouncementDoc | null> {
+  const res = await edgeAuthFetch(
+    '/api/admin/announcement',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    },
+    12_000
+  );
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    announcement?: SiteAnnouncementDoc | null;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new EdgeApiError(json.error || 'Could not update announcement.', res.status);
+  }
+  return json.announcement ?? null;
 }
 
 export async function adminSetUserPlan(params: {

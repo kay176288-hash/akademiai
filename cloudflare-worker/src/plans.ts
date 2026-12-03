@@ -2,6 +2,7 @@ import type {
   Env,
   PlanId,
   PlanSpec,
+  SiteAnnouncementDoc,
   UpgradeRequestDoc,
   UserFileRecord,
   UserPlanDoc,
@@ -12,7 +13,11 @@ import type {
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 
-const DEFAULT_ADMIN_EMAILS = ['j40610024@gmail.com', 'mirsulton.2004@gmail.com'];
+const DEFAULT_ADMIN_EMAILS = [
+  'j40610024@gmail.com',
+  'kay176288@gmail.com',
+  'mirsulton.2004@gmail.com',
+];
 
 export function isOwnerUser(user: VerifiedFirebaseUser, env: Env): boolean {
   if (!user.email || !user.emailVerified) return false;
@@ -263,15 +268,90 @@ export async function submitUserUpgradeRequest(
   return doc;
 }
 
+export async function dismissUpgradeRequest(env: Env, uid: string): Promise<boolean> {
+  if (!env.FILES_KV) return false;
+  const existing = await env.FILES_KV.get<UpgradeRequestDoc>(`upgrade:${uid}`, { type: 'json' });
+  if (!existing) return false;
+  const now = new Date().toISOString();
+  const updated: UpgradeRequestDoc = {
+    ...existing,
+    status: 'dismissed',
+    updatedAt: now,
+  };
+  await env.FILES_KV.put(`upgrade:${uid}`, JSON.stringify(updated), {
+    metadata: {
+      status: 'dismissed',
+      targetPlan: updated.targetPlan,
+      email: updated.email ?? '',
+      updatedAt: now,
+    },
+  });
+  return true;
+}
+
+export async function getSiteAnnouncement(env: Env): Promise<SiteAnnouncementDoc | null> {
+  if (!env.FILES_KV) return null;
+  const doc = await env.FILES_KV.get<SiteAnnouncementDoc>('site:announcement', { type: 'json' });
+  if (!doc || !doc.message) return null;
+  return doc;
+}
+
+export async function setSiteAnnouncement(
+  env: Env,
+  doc: SiteAnnouncementDoc | null
+): Promise<SiteAnnouncementDoc | null> {
+  if (!env.FILES_KV) throw new Error('KV store is not bound.');
+  if (!doc || !doc.message.trim()) {
+    await env.FILES_KV.delete('site:announcement');
+    return null;
+  }
+  await env.FILES_KV.put('site:announcement', JSON.stringify(doc));
+  return doc;
+}
+
 export async function listAdminBillingOverview(env: Env): Promise<{
   requests: UpgradeRequestDoc[];
   paidUsers: Array<UserPlanDoc & { uid: string }>;
+  userUsage: Record<
+    string,
+    {
+      plan: PlanId;
+      usedBytes: number;
+      quotaBytes: number;
+      fileCount: number;
+      updatedAt: string;
+    }
+  >;
+  allFiles: Array<UserFileRecord & { ownerUid: string }>;
+  totalCloudBytes: number;
+  totalCloudFiles: number;
+  storageCapacityBytes: number;
+  storageBackend: 'r2' | 'kv' | 'none';
+  announcement: SiteAnnouncementDoc | null;
 }> {
-  if (!env.FILES_KV) return { requests: [], paidUsers: [] };
+  const hasR2 = Boolean(env.FILES_BUCKET);
+  const storageBackend: 'r2' | 'kv' | 'none' = hasR2 ? 'r2' : env.FILES_KV ? 'kv' : 'none';
+  const storageCapacityBytes = hasR2 ? 10 * GB : 1 * GB;
 
-  const [reqList, planList] = await Promise.all([
-    env.FILES_KV.list({ prefix: 'upgrade:', limit: 50 }),
-    env.FILES_KV.list({ prefix: 'plan:', limit: 100 }),
+  if (!env.FILES_KV) {
+    return {
+      requests: [],
+      paidUsers: [],
+      userUsage: {},
+      allFiles: [],
+      totalCloudBytes: 0,
+      totalCloudFiles: 0,
+      storageCapacityBytes,
+      storageBackend,
+      announcement: null,
+    };
+  }
+
+  const [reqList, planList, quotaList, announcement] = await Promise.all([
+    env.FILES_KV.list({ prefix: 'upgrade:', limit: 100 }),
+    env.FILES_KV.list({ prefix: 'plan:', limit: 200 }),
+    env.FILES_KV.list({ prefix: 'quota:', limit: 200 }),
+    getSiteAnnouncement(env),
   ]);
 
   const requests: UpgradeRequestDoc[] = [];
@@ -281,17 +361,80 @@ export async function listAdminBillingOverview(env: Env): Promise<{
   }
   requests.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
+  const planByUid = new Map<string, UserPlanDoc>();
   const paidUsers: Array<UserPlanDoc & { uid: string }> = [];
   for (const item of planList.keys) {
     const uid = item.name.slice('plan:'.length);
     const doc = await env.FILES_KV.get<UserPlanDoc>(item.name, { type: 'json' });
-    if (doc && doc.plan !== 'free') {
-      paidUsers.push({ ...doc, uid });
+    if (doc) {
+      planByUid.set(uid, doc);
+      if (doc.plan !== 'free') {
+        paidUsers.push({ ...doc, uid });
+      }
     }
   }
   paidUsers.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-  return { requests, paidUsers };
+  const userUsage: Record<
+    string,
+    {
+      plan: PlanId;
+      usedBytes: number;
+      quotaBytes: number;
+      fileCount: number;
+      updatedAt: string;
+    }
+  > = {};
+  const allFiles: Array<UserFileRecord & { ownerUid: string }> = [];
+  let totalCloudBytes = 0;
+
+  for (const item of quotaList.keys) {
+    const uid = item.name.slice('quota:'.length);
+    const qDoc = await env.FILES_KV.get<UserQuotaDoc>(item.name, { type: 'json' });
+    const plan = normalizePlanId(planByUid.get(uid)?.plan);
+    const spec = getPlanSpec(plan, hasR2);
+    const files = Array.isArray(qDoc?.files) ? qDoc.files : [];
+    const usedBytes = files.reduce((acc, f) => acc + (Number(f.size) || 0), 0);
+    totalCloudBytes += usedBytes;
+    userUsage[uid] = {
+      plan,
+      usedBytes,
+      quotaBytes: spec.quotaBytes,
+      fileCount: files.length,
+      updatedAt: qDoc?.updatedAt || new Date().toISOString(),
+    };
+    for (const f of files) {
+      allFiles.push({ ...f, ownerUid: uid });
+    }
+  }
+
+  for (const [uid, pDoc] of planByUid.entries()) {
+    if (!userUsage[uid]) {
+      const plan = normalizePlanId(pDoc.plan);
+      const spec = getPlanSpec(plan, hasR2);
+      userUsage[uid] = {
+        plan,
+        usedBytes: 0,
+        quotaBytes: spec.quotaBytes,
+        fileCount: 0,
+        updatedAt: pDoc.updatedAt,
+      };
+    }
+  }
+
+  allFiles.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+
+  return {
+    requests,
+    paidUsers,
+    userUsage,
+    allFiles,
+    totalCloudBytes,
+    totalCloudFiles: allFiles.length,
+    storageCapacityBytes,
+    storageBackend,
+    announcement,
+  };
 }
 
 /* ===========================
