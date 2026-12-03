@@ -116,7 +116,7 @@ export async function uploadSparkSafeImage(
   storagePath: string
 ): Promise<{ url: string; viaStorage: boolean }> {
   const caps = await getEdgeCapabilities();
-  if (caps?.r2) {
+  if (caps?.storage) {
     try {
       const hd = await compressImageClientSide(file, 1600, 900_000);
       const ext = hd.mimeType === 'image/webp' ? '.webp' : '.jpg';
@@ -128,8 +128,14 @@ export async function uploadSparkSafeImage(
         hd.mimeType
       );
       return { url: uploaded.url, viaStorage: true };
-    } catch {
-      // Fall through cleanly to Spark-safe path
+    } catch (err) {
+      if (
+        err instanceof EdgeApiError &&
+        (err.code === 'STORAGE_QUOTA_EXCEEDED' || err.code === 'FILE_TOO_LARGE_FOR_PLAN')
+      ) {
+        throw err;
+      }
+      // Fall through cleanly to Spark-safe path on transient network errors
     }
   }
 
@@ -146,8 +152,9 @@ export async function uploadSparkSafeImage(
 
 /**
  * Cloud-first PDF / resource file upload for Student Library and Rooms:
- * 1) When Cloudflare R2 is enabled on `akademiai-api`, streams files up to 25 MB directly to R2 ($0 egress).
- * 2) Otherwise tries Firebase Storage -> DataURL if small (< 450KB), else guides user to Smart Link.
+ * 1) Uploads directly to Cloudflare Edge Cloud (KV active now, R2 automatically when enabled)
+ *    with strict per-tier limits (5 MB Free / 15 MB Plus / 25 MB Pro).
+ * 2) Falls back to Spark-safe DataURL only if cloud storage is offline or unconfigured.
  */
 export async function uploadSparkSafeLibraryFile(
   file: File,
@@ -158,9 +165,14 @@ export async function uploadSparkSafeLibraryFile(
   }
 
   const caps = await getEdgeCapabilities();
-  if (caps?.r2) {
+  if (caps?.storage) {
     if (file.size > MAX_EDGE_UPLOAD_BYTES) {
-      throw new Error('Files up to 25 MB are supported for direct cloud upload. For larger files, paste a Smart Link.');
+      throw new EdgeApiError(
+        'Files up to 25 MB are supported for direct cloud upload. For larger files, paste a Smart Link.',
+        413,
+        'FILE_TOO_LARGE_FOR_PLAN',
+        { maxFileBytes: MAX_EDGE_UPLOAD_BYTES, upgradeRequired: false }
+      );
     }
     try {
       const uploaded = await uploadFileToEdgeR2(
@@ -171,10 +183,9 @@ export async function uploadSparkSafeLibraryFile(
       );
       return { url: uploaded.url, viaStorage: true };
     } catch (err) {
-      if (err instanceof EdgeApiError && err.code !== 'R2_UNBOUND') {
+      if (err instanceof EdgeApiError && err.code !== 'STORAGE_UNBOUND') {
         throw err;
       }
-      // Fall through cleanly if R2 is unbound
     }
   }
 

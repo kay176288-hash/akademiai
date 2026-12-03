@@ -33,6 +33,7 @@ import {
   toggleLibraryUpvote,
   updateLibraryItem,
 } from '../../services/firestoreService';
+import { EdgeApiError, formatBytes } from '../../services/edgeApi';
 import { resolveEmbedInfo, uploadSparkSafeLibraryFile } from '../../services/mediaService';
 import { useCampusStore } from '../../store/useCampusStore';
 import type {
@@ -77,6 +78,9 @@ export function StudentLibrary() {
     pendingQuickAction,
     clearPendingQuickAction,
     pushToast,
+    storageUsage,
+    openUpgradeModal,
+    refreshStorageUsage,
   } = useCampusStore();
 
   const [convertingToDeck, setConvertingToDeck] = useState(false);
@@ -170,12 +174,22 @@ export function StudentLibrary() {
       setFileUrl(res.url);
       if (!title) setTitle(file.name.replace(/\.[^.]+$/, ''));
       setResourceType(file.type.startsWith('image/') ? 'image' : 'pdf');
+      void refreshStorageUsage();
       pushToast({
         title: `Attached ${file.name}`,
-        detail: 'Ready inside your Study Library.',
+        detail: res.viaStorage
+          ? 'Saved to Cloudflare Cloud Storage.'
+          : 'Ready inside your Study Library.',
         tone: 'success',
       });
     } catch (err) {
+      if (
+        err instanceof EdgeApiError &&
+        (err.code === 'STORAGE_QUOTA_EXCEEDED' || err.code === 'FILE_TOO_LARGE_FOR_PLAN')
+      ) {
+        openUpgradeModal(err.message, 'plans');
+        return;
+      }
       pushToast({
         title: 'Use Smart Link for Large PDFs',
         detail: err instanceof Error ? err.message : 'Upload skipped.',
@@ -1230,6 +1244,20 @@ export function StudentLibrary() {
                   )}
                   <p className="mt-1.5 text-[12.5px] font-semibold text-primary">
                     Upload PDF or Diagram Image
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    {storageUsage?.planLabel || 'Student Free'}: up to{' '}
+                    {formatBytes(storageUsage?.maxFileBytes ?? 5 * 1024 * 1024)}/file ·{' '}
+                    {formatBytes(storageUsage?.remainingBytes ?? 25 * 1024 * 1024)} free{' '}
+                    {storageUsage?.plan !== 'pro' && (
+                      <button
+                        type="button"
+                        onClick={() => openUpgradeModal(null, 'plans')}
+                        className="ml-1 font-semibold text-[var(--accent-cobalt)] hover:underline"
+                      >
+                        Increase limit
+                      </button>
+                    )}
                   </p>
                   <button
                     type="button"

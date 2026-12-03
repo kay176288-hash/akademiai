@@ -4,7 +4,9 @@ import {
   BookMarked,
   BookOpen,
   CalendarDays,
+  Crown,
   FolderKanban,
+  HardDrive,
   Headphones,
   LayoutDashboard,
   Moon,
@@ -22,6 +24,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { formatBytes } from '../services/edgeApi';
 import { useCampusStore } from '../store/useCampusStore';
 import type { CampusRoute } from '../types';
 import { translate } from '../utils/i18n';
@@ -66,6 +69,8 @@ export function CampusSidebar() {
     setMobileSidebarOpen,
     setCommandPaletteOpen,
     setSettingsOpen,
+    openUpgradeModal,
+    storageUsage,
     openAiDrawer,
     pendingRoomInvites,
     inboxNotifications,
@@ -350,6 +355,65 @@ export function CampusSidebar() {
         }`}
       >
         {utilityItems.map((item) => renderNavButton(item, slimMode))}
+
+        {/* Cloud Storage & Tier Pill */}
+        <button
+          type="button"
+          onClick={() => {
+            setMobileSidebarOpen(false);
+            openUpgradeModal(null, 'plans');
+          }}
+          title={
+            storageUsage
+              ? `${storageUsage.planLabel}: ${formatBytes(storageUsage.usedBytes)} / ${formatBytes(storageUsage.quotaBytes)} used`
+              : 'Cloud Storage & Plans'
+          }
+          aria-label="Cloud Storage and Plans"
+          className={`flex w-full items-center rounded-[10px] text-left text-[var(--sidebar-ink)] transition-colors hover:bg-[var(--sidebar-hover)] hover:text-white ${
+            slimMode ? 'justify-center py-2.5' : 'flex-col items-stretch gap-1.5 px-3 py-2'
+          }`}
+        >
+          {slimMode ? (
+            <HardDrive className="h-[17px] w-[17px] shrink-0 opacity-85" />
+          ) : (
+            <>
+              <div className="flex w-full items-center justify-between gap-2 text-[11.5px]">
+                <span className="flex items-center gap-1.5 font-semibold text-white/90">
+                  <Crown className="h-3.5 w-3.5 text-[#FCD34D]" />
+                  <span>{storageUsage?.planLabel || 'Student Free'}</span>
+                </span>
+                <span className="rounded bg-white/12 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-white/90">
+                  {storageUsage?.plan === 'pro' ? 'PRO' : 'Upgrade'}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                <div
+                  className="h-full rounded-full bg-[#60A5FA] transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        storageUsage && storageUsage.usedBytes > 0 ? 4 : 0,
+                        Math.round(
+                          ((storageUsage?.usedBytes ?? 0) /
+                            Math.max(1, storageUsage?.quotaBytes ?? 25 * 1024 * 1024)) *
+                            100
+                        )
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+              <div className="flex w-full items-center justify-between font-mono text-[9.5px] text-white/65">
+                <span>
+                  {formatBytes(storageUsage?.usedBytes ?? 0)} /{' '}
+                  {formatBytes(storageUsage?.quotaBytes ?? 25 * 1024 * 1024)}
+                </span>
+                <span>{storageUsage?.aiDailyLimit ?? 30} AI/day</span>
+              </div>
+            </>
+          )}
+        </button>
 
         {slimMode && isRoomsRoute && (
           <button

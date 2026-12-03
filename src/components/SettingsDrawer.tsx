@@ -2,18 +2,22 @@ import { signOut } from 'firebase/auth';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Check,
+  Crown,
   Globe,
+  HardDrive,
   LogOut,
   Mic,
   Moon,
   Palette,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   User,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { formatBytes } from '../services/edgeApi';
 import { auth } from '../services/firebase';
 import { useCampusStore } from '../store/useCampusStore';
 import { SUPPORTED_LANGUAGES, translate } from '../utils/i18n';
@@ -33,6 +37,8 @@ export function SettingsDrawer() {
     authEmail,
     navigate,
     pushToast,
+    storageUsage,
+    openUpgradeModal,
   } = useCampusStore();
 
   const [langQuery, setLangQuery] = useState('');
@@ -99,8 +105,86 @@ export function SettingsDrawer() {
 
             {/* Body */}
             <div className="flex-1 space-y-6 overflow-y-auto p-5">
-              {/* Appearance */}
+              {/* Plan & Cloud Storage */}
               <section className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="flex items-center gap-1.5 text-[12px] font-semibold text-secondary">
+                    <HardDrive className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+                    <span>Cloud Storage &amp; Plan</span>
+                  </h3>
+                  <span className="rounded-full bg-[var(--accent-cobalt-soft)] px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-[var(--accent-cobalt)]">
+                    {storageUsage?.planLabel || 'Student Free'}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-subtle bg-canvas p-3.5">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <span className="font-semibold text-primary">
+                      {formatBytes(storageUsage?.usedBytes ?? 0)} of{' '}
+                      {formatBytes(storageUsage?.quotaBytes ?? 25 * 1024 * 1024)} used
+                    </span>
+                    <span className="font-mono text-[11px] text-muted">
+                      Max {formatBytes(storageUsage?.maxFileBytes ?? 5 * 1024 * 1024)}/file
+                    </span>
+                  </div>
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-elevated">
+                    <div
+                      className="h-full rounded-full bg-[var(--accent-cobalt)] transition-all"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            storageUsage && storageUsage.usedBytes > 0 ? 4 : 0,
+                            Math.round(
+                              ((storageUsage?.usedBytes ?? 0) /
+                                Math.max(1, storageUsage?.quotaBytes ?? 25 * 1024 * 1024)) *
+                                100
+                            )
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        openUpgradeModal(null, 'plans');
+                      }}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-cobalt)] px-3 py-1.5 text-[12px] font-semibold text-white transition-all hover:brightness-110"
+                    >
+                      <Crown className="h-3.5 w-3.5" />
+                      <span>{storageUsage?.plan === 'pro' ? 'View Plan' : 'Increase Storage'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        openUpgradeModal(null, 'files');
+                      }}
+                      className="rounded-lg border border-strong bg-surface px-3 py-1.5 text-[12px] font-semibold text-primary hover:bg-elevated"
+                    >
+                      Files ({storageUsage?.fileCount ?? 0})
+                    </button>
+                  </div>
+                  {storageUsage?.isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        openUpgradeModal(null, 'owner');
+                      }}
+                      className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--accent-emerald)]/35 bg-[var(--accent-emerald-soft)] py-1.5 text-[12px] font-semibold text-[var(--accent-emerald)] hover:brightness-95"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>Open Owner Billing Console</span>
+                    </button>
+                  )}
+                </div>
+              </section>
+
+              {/* Appearance */}
+              <section className="space-y-2.5 border-t border-subtle pt-5">
                 <h3 className="text-[12px] font-semibold text-secondary">
                   {translate(language, 'settings.appearance')}
                 </h3>

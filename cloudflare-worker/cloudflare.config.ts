@@ -1,9 +1,10 @@
 /**
  * Cloudflare Workers configuration for akademiai-api
  * Provides:
- *  1) R2 Student File Storage (PDFs, images, attachments up to 25 MB, $0 egress)
- *  2) Authenticated AI Proxy (Gemini, OpenRouter, Groq keys stored as encrypted Worker secrets)
- *  3) Cloudflare Realtime TURN Relay credential issuer for Rooms WebRTC calls
+ *  1) Cloud Student File Storage (Cloudflare KV active now + automatic R2 upgrade when bound)
+ *  2) Server-enforced User Plan Tiers (Free / Scholar Plus / Campus Pro) & Storage Quotas
+ *  3) Authenticated AI Proxy (Gemini, OpenRouter, Groq keys stored as encrypted Worker secrets)
+ *  4) Cloudflare Realtime TURN Relay credential issuer for Rooms WebRTC calls
  */
 export default {
   name: 'akademiai-api',
@@ -17,11 +18,12 @@ export default {
   },
   vars: {
     FIREBASE_PROJECT_ID: 'axiom-campus',
+    ADMIN_EMAILS: 'j40610024@gmail.com,mirsulton.2004@gmail.com',
   },
-  r2_buckets: [
+  kv_namespaces: [
     {
-      binding: 'FILES_BUCKET',
-      bucket_name: 'akademiai-files',
+      binding: 'FILES_KV',
+      id: 'a808fa0ac1394eba94f36128206bf149',
     },
   ],
 };

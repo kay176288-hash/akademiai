@@ -8,6 +8,7 @@ import { CampusTopBar } from './components/CampusTopBar';
 import { CommandPalette } from './components/CommandPalette';
 import { IncomingCallOverlay } from './components/IncomingCallOverlay';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { PlansUpgradeModal } from './components/PlansUpgradeModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { ToastStack } from './components/ToastStack';
 import { UiLanguageSync } from './components/UiLanguageSync';
@@ -90,6 +91,7 @@ export function App() {
     focusRunning,
     tickFocusTimer,
     pushToast,
+    refreshStorageUsage,
   } = useCampusStore();
 
   const prefersReducedMotion = useReducedMotion();
@@ -221,6 +223,9 @@ export function App() {
       subscribeStudios(authUid, setStudios),
       subscribeStudioInvites(authUid, setPendingStudioInvites),
     ];
+
+    // Fetch live Cloudflare Edge storage usage & active tier quota
+    void refreshStorageUsage();
 
     return () => {
       unsubs.forEach((u) => {
@@ -412,6 +417,7 @@ export function App() {
       <IncomingCallOverlay />
       <CommandPalette />
       <SettingsDrawer />
+      <PlansUpgradeModal />
       <AiExplainerDrawer />
       <VoiceCommandPill />
       <ToastStack />

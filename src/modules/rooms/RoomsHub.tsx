@@ -59,6 +59,7 @@ import {
 } from '../../services/firestoreService';
 import { compressImageClientSide, uploadSparkSafeImage } from '../../services/mediaService';
 import {
+  EdgeApiError,
   MAX_EDGE_UPLOAD_BYTES,
   getEdgeCapabilities,
   uploadFileToEdgeR2,
@@ -1147,17 +1148,25 @@ export function RoomsHub() {
   const handlePickPhoto = async (file: File) => {
     try {
       const caps = await getEdgeCapabilities();
-      if (caps?.r2) {
+      if (caps?.storage) {
         const uploaded = await uploadSparkSafeImage(
           file,
           `rooms/${activeConversation?.id || 'general'}/${Date.now()}_${file.name || 'photo.jpg'}`
         );
         setPendingPhoto({ dataUrl: uploaded.url, name: file.name || 'photo.jpg' });
+        void useCampusStore.getState().refreshStorageUsage();
         return;
       }
       const compressed = await compressImageClientSide(file, 1400, 340_000);
       setPendingPhoto({ dataUrl: compressed.dataUrl, name: file.name || 'photo.jpg' });
-    } catch {
+    } catch (err) {
+      if (
+        err instanceof EdgeApiError &&
+        (err.code === 'STORAGE_QUOTA_EXCEEDED' || err.code === 'FILE_TOO_LARGE_FOR_PLAN')
+      ) {
+        useCampusStore.getState().openUpgradeModal(err.message, 'plans');
+        return;
+      }
       pushToast({ title: 'Could not load photo', tone: 'error' });
     }
   };
@@ -1169,13 +1178,14 @@ export function RoomsHub() {
     }
 
     const caps = await getEdgeCapabilities();
-    if (caps?.r2) {
+    if (caps?.storage) {
       if (file.size > MAX_EDGE_UPLOAD_BYTES) {
-        pushToast({
-          title: 'File exceeds 25 MB limit',
-          detail: `Selected ${formatFileSize(file.size)}. Please attach files up to 25 MB.`,
-          tone: 'warning',
-        });
+        useCampusStore
+          .getState()
+          .openUpgradeModal(
+            `Selected file is ${formatFileSize(file.size)}. Maximum direct upload size is 25 MB on Campus Pro.`,
+            'plans'
+          );
         return;
       }
       try {
@@ -1185,6 +1195,7 @@ export function RoomsHub() {
           file.name,
           file.type || 'application/octet-stream'
         );
+        void useCampusStore.getState().refreshStorageUsage();
         setPendingCard({
           type: 'file',
           refId: `file_${Date.now().toString(36)}`,
@@ -1199,8 +1210,15 @@ export function RoomsHub() {
           fileSize: file.size,
         });
         return;
-      } catch {
-        // Fall back to direct small-file attachment below
+      } catch (err) {
+        if (
+          err instanceof EdgeApiError &&
+          (err.code === 'STORAGE_QUOTA_EXCEEDED' || err.code === 'FILE_TOO_LARGE_FOR_PLAN')
+        ) {
+          useCampusStore.getState().openUpgradeModal(err.message, 'plans');
+          return;
+        }
+        // Fall back to direct small-file attachment below only on transient error
       }
     }
 

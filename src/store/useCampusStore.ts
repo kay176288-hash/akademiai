@@ -27,6 +27,7 @@ import type {
   UserPresence,
   UserPresenceStatus,
 } from '../types';
+import { fetchStorageUsage, type StorageUsageSnapshot } from '../services/edgeApi';
 import { applyLanguageToDocument } from '../utils/i18n';
 
 export function getEnvDefaultAISettings(): AISettings {
@@ -138,6 +139,10 @@ interface CampusState {
   mobileSidebarOpen: boolean;
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
+  upgradeModalOpen: boolean;
+  upgradeModalReason: string | null;
+  upgradeModalTab: 'plans' | 'files' | 'owner';
+  storageUsage: StorageUsageSnapshot | null;
   aiDrawerOpen: boolean;
   aiDrawerPayload: AIExplainerPayload | null;
   providerDiagnostics: ProviderDiagnosticResult[];
@@ -182,6 +187,11 @@ interface CampusState {
   setMobileSidebarOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
+  openUpgradeModal: (reason?: string | null, tab?: 'plans' | 'files' | 'owner') => void;
+  closeUpgradeModal: () => void;
+  setUpgradeModalTab: (tab: 'plans' | 'files' | 'owner') => void;
+  setStorageUsage: (usage: StorageUsageSnapshot | null) => void;
+  refreshStorageUsage: () => Promise<StorageUsageSnapshot | null>;
   openAiDrawer: (payload?: AIExplainerPayload | null) => void;
   closeAiDrawer: () => void;
   setPendingShareProjectId: (projectId: string | null) => void;
@@ -306,6 +316,10 @@ export const useCampusStore = create<CampusState>()(
       mobileSidebarOpen: false,
       commandPaletteOpen: false,
       settingsOpen: false,
+      upgradeModalOpen: false,
+      upgradeModalReason: null,
+      upgradeModalTab: 'plans',
+      storageUsage: null,
       aiDrawerOpen: false,
       aiDrawerPayload: null,
       providerDiagnostics: [],
@@ -405,6 +419,21 @@ export const useCampusStore = create<CampusState>()(
       setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
       setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
       setSettingsOpen: (open) => set({ settingsOpen: open }),
+      openUpgradeModal: (reason = null, tab = 'plans') =>
+        set({
+          upgradeModalOpen: true,
+          upgradeModalReason: reason ?? null,
+          upgradeModalTab: tab,
+        }),
+      closeUpgradeModal: () =>
+        set({ upgradeModalOpen: false, upgradeModalReason: null }),
+      setUpgradeModalTab: (upgradeModalTab) => set({ upgradeModalTab }),
+      setStorageUsage: (storageUsage) => set({ storageUsage }),
+      refreshStorageUsage: async () => {
+        const snapshot = await fetchStorageUsage();
+        if (snapshot) set({ storageUsage: snapshot });
+        return snapshot;
+      },
 
       openAiDrawer: (payload = null) =>
         set({ aiDrawerOpen: true, aiDrawerPayload: payload ?? null }),
@@ -510,6 +539,9 @@ export const useCampusStore = create<CampusState>()(
           activeStudioId: null,
           pendingQuickAction: null,
           focusRunning: false,
+          storageUsage: null,
+          upgradeModalOpen: false,
+          upgradeModalReason: null,
         }),
 
       setFocusPreset: (minutes) => {

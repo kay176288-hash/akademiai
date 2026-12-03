@@ -149,6 +149,19 @@ async function callGeminiModel(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    if (res.status === 429 && errText.includes('AI_DAILY_QUOTA_EXCEEDED')) {
+      let friendly = 'Daily AI limit reached on your current plan. Upgrade for more daily AI calls.';
+      try {
+        const parsed = JSON.parse(errText) as { error?: string };
+        if (parsed.error) friendly = parsed.error;
+      } catch {
+        // use default
+      }
+      const quotaErr = new Error(friendly) as Error & { httpStatus?: number; code?: string };
+      quotaErr.httpStatus = 429;
+      quotaErr.code = 'AI_DAILY_QUOTA_EXCEEDED';
+      throw quotaErr;
+    }
     const err = new Error(`Gemini ${model} HTTP ${res.status}: ${errText.slice(0, 160)}`) as Error & {
       httpStatus?: number;
     };
@@ -361,7 +374,10 @@ export async function invokeTextTask(params: {
             },
           };
         }
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'AI_DAILY_QUOTA_EXCEEDED') {
+          throw err;
+        }
         continue;
       }
     }
@@ -471,7 +487,10 @@ export async function invokeCopilotStructured(params: {
             },
           };
         }
-      } catch {
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'AI_DAILY_QUOTA_EXCEEDED') {
+          throw err;
+        }
         continue;
       }
     }

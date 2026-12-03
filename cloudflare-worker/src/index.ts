@@ -1,6 +1,31 @@
 import { AuthError, verifyFirebaseIdToken } from './firebaseAuth';
+import {
+  addFileToUserQuota,
+  consumeDailyAiQuota,
+  formatBytesCompact,
+  getDailyAiUsed,
+  getPlanCatalog,
+  getPlanSpec,
+  getUserPlan,
+  getUserQuota,
+  getUserUpgradeRequest,
+  isOwnerUser,
+  listAdminBillingOverview,
+  normalizePlanId,
+  recordUserEmailIndex,
+  removeFileFromUserQuota,
+  resolveUidByEmail,
+  setUserPlan,
+  submitUserUpgradeRequest,
+} from './plans';
 import { checkRateLimit } from './rateLimit';
-import type { Env, R2ObjectBody, VerifiedFirebaseUser, WorkerExecutionContext } from './types';
+import type {
+  Env,
+  KVBlobMetadata,
+  R2ObjectBody,
+  VerifiedFirebaseUser,
+  WorkerExecutionContext,
+} from './types';
 
 const DEFAULT_ALLOWED_ORIGINS = new Set<string>([
   'https://akademiai-app.web.app',
@@ -26,7 +51,7 @@ const ALLOWED_FOLDERS = new Set<string>([
   'general',
 ]);
 
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+const HARD_MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MiB (KV & R2 single-file ceiling)
 const MAX_AI_BODY_BYTES = 12 * 1024 * 1024; // 12 MB (supports screenshots, PDFs & voice clips)
 
 const ALLOWED_GEMINI_MODELS = new Set<string>([
@@ -52,7 +77,16 @@ const ALLOWED_GROQ_MODELS = new Set<string>([
   'llama-3.1-8b-instant',
 ]);
 
-const INLINE_SAFE_MIME_PREFIXES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'application/pdf', 'audio/', 'video/'];
+const INLINE_SAFE_MIME_PREFIXES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'application/pdf',
+  'audio/',
+  'video/',
+];
 
 const BLOCKED_UPLOAD_MIME_TYPES = new Set<string>([
   'text/html',
@@ -141,6 +175,12 @@ function isR2ObjectBody(obj: unknown): obj is R2ObjectBody {
   return Boolean(obj && typeof obj === 'object' && 'body' in obj && (obj as R2ObjectBody).body);
 }
 
+function getActiveStorageBackend(env: Env): 'r2' | 'kv' | 'none' {
+  if (env.FILES_BUCKET) return 'r2';
+  if (env.FILES_KV) return 'kv';
+  return 'none';
+}
+
 async function requireUser(request: Request, env: Env): Promise<VerifiedFirebaseUser> {
   const projectId = (env.FIREBASE_PROJECT_ID ?? 'axiom-campus').trim();
   return verifyFirebaseIdToken(request, projectId);
@@ -166,282 +206,6 @@ function enforceRateLimit(
   );
 }
 
-/* ===========================
-   1. R2 FILE STORAGE HANDLERS
-   =========================== */
-
-async function handleFileUpload(
-  request: Request,
-  env: Env,
-  user: VerifiedFirebaseUser,
-  corsHeaders: Headers,
-  url: URL
-): Promise<Response> {
-  if (!env.FILES_BUCKET) {
-    return jsonResponse(
-      {
-        error: 'Cloudflare R2 storage bucket is not bound on this Worker yet.',
-        code: 'R2_UNBOUND',
-      },
-      503,
-      corsHeaders
-    );
-  }
-
-  const limited = enforceRateLimit('upload', user.uid, 30, 60_000, corsHeaders);
-  if (limited) return limited;
-
-  const contentTypeHeader = request.headers.get('Content-Type') ?? '';
-  const contentLengthHeader = request.headers.get('Content-Length');
-  const declaredLen = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : 0;
-  if (Number.isFinite(declaredLen) && declaredLen > MAX_UPLOAD_BYTES + 1024 * 64) {
-    return jsonResponse(
-      { error: `File exceeds the maximum allowed size of ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB.` },
-      413,
-      corsHeaders
-    );
-  }
-
-  let folder = sanitizeFolder(request.headers.get('X-Folder') ?? url.searchParams.get('folder'));
-  let originalName = sanitizeFileName(
-    decodeURIComponent(request.headers.get('X-File-Name') ?? url.searchParams.get('name') ?? 'upload.bin')
-  );
-  let mimeType = 'application/octet-stream';
-  let payload: ReadableStream<Uint8Array> | ArrayBuffer;
-  let sizeBytes = 0;
-
-  if (contentTypeHeader.toLowerCase().includes('multipart/form-data')) {
-    const form = await request.formData();
-    const fileEntry = form.get('file');
-    const folderEntry = form.get('folder');
-    if (typeof folderEntry === 'string' && folderEntry.trim()) {
-      folder = sanitizeFolder(folderEntry);
-    }
-    if (!fileEntry || typeof fileEntry === 'string') {
-      return jsonResponse({ error: 'Missing "file" field in multipart upload.' }, 400, corsHeaders);
-    }
-    const fileBlob = fileEntry as File;
-    if (fileBlob.size <= 0) {
-      return jsonResponse({ error: 'Uploaded file is empty.' }, 400, corsHeaders);
-    }
-    if (fileBlob.size > MAX_UPLOAD_BYTES) {
-      return jsonResponse(
-        { error: `File exceeds the maximum allowed size of ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB.` },
-        413,
-        corsHeaders
-      );
-    }
-    originalName = sanitizeFileName(fileBlob.name || originalName);
-    mimeType = (fileBlob.type || 'application/octet-stream').split(';')[0].trim().toLowerCase();
-    sizeBytes = fileBlob.size;
-    payload = fileBlob.stream();
-  } else {
-    if (!request.body) {
-      return jsonResponse({ error: 'Empty upload request body.' }, 400, corsHeaders);
-    }
-    mimeType = (contentTypeHeader || 'application/octet-stream').split(';')[0].trim().toLowerCase();
-    if (Number.isFinite(declaredLen) && declaredLen > 0) {
-      if (declaredLen > MAX_UPLOAD_BYTES) {
-        return jsonResponse(
-          { error: `File exceeds the maximum allowed size of ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB.` },
-          413,
-          corsHeaders
-        );
-      }
-      sizeBytes = declaredLen;
-      payload = request.body;
-    } else {
-      const buf = await request.arrayBuffer();
-      if (buf.byteLength === 0) {
-        return jsonResponse({ error: 'Uploaded file is empty.' }, 400, corsHeaders);
-      }
-      if (buf.byteLength > MAX_UPLOAD_BYTES) {
-        return jsonResponse(
-          { error: `File exceeds the maximum allowed size of ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB.` },
-          413,
-          corsHeaders
-        );
-      }
-      sizeBytes = buf.byteLength;
-      payload = buf;
-    }
-  }
-
-  if (BLOCKED_UPLOAD_MIME_TYPES.has(mimeType)) {
-    return jsonResponse(
-      { error: `Uploads with MIME type "${mimeType}" are blocked for security.` },
-      415,
-      corsHeaders
-    );
-  }
-
-  const uniqueId = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-  const key = `${folder}/${user.uid}/${Date.now()}_${uniqueId}_${originalName}`;
-
-  const putObj = await env.FILES_BUCKET.put(key, payload, {
-    httpMetadata: {
-      contentType: mimeType,
-      cacheControl: 'public, max-age=31536000, immutable',
-    },
-    customMetadata: {
-      ownerUid: user.uid,
-      originalName,
-      folder,
-    },
-  });
-
-  const encodedKey = key
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-  const publicUrl = `${url.origin}/api/files/${encodedKey}`;
-
-  return jsonResponse(
-    {
-      key,
-      url: publicUrl,
-      size: putObj?.size ?? sizeBytes,
-      contentType: mimeType,
-      originalName,
-      folder,
-      etag: putObj?.etag ?? null,
-    },
-    201,
-    corsHeaders
-  );
-}
-
-async function handleFileRead(
-  request: Request,
-  env: Env,
-  rawKeyPath: string,
-  url: URL
-): Promise<Response> {
-  const corsHeaders = buildCorsHeaders(request, env, true);
-  if (!env.FILES_BUCKET) {
-    return jsonResponse({ error: 'R2 storage is not bound yet.', code: 'R2_UNBOUND' }, 503, corsHeaders);
-  }
-
-  const key = rawKeyPath
-    .split('/')
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch {
-        return segment;
-      }
-    })
-    .join('/');
-
-  if (!key || key.includes('..') || key.startsWith('/')) {
-    return jsonResponse({ error: 'Invalid file key.' }, 400, corsHeaders);
-  }
-
-  if (request.method === 'HEAD') {
-    const head = await env.FILES_BUCKET.head(key);
-    if (!head) return jsonResponse({ error: 'File not found.' }, 404, corsHeaders);
-    const headers = new Headers(corsHeaders);
-    head.writeHttpMetadata(headers);
-    headers.set('ETag', head.httpEtag);
-    headers.set('Content-Length', String(head.size));
-    headers.set('Accept-Ranges', 'bytes');
-    headers.set('X-Content-Type-Options', 'nosniff');
-    headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-    return new Response(null, { status: 200, headers });
-  }
-
-  const rangeHeader = request.headers.get('Range');
-  const object = await env.FILES_BUCKET.get(key, {
-    onlyIf: request.headers,
-    range: rangeHeader ? request.headers : undefined,
-  });
-
-  if (!object) {
-    return jsonResponse({ error: 'File not found.' }, 404, corsHeaders);
-  }
-
-  const headers = new Headers(corsHeaders);
-  object.writeHttpMetadata(headers);
-  headers.set('ETag', object.httpEtag);
-  headers.set('Accept-Ranges', 'bytes');
-  headers.set('X-Content-Type-Options', 'nosniff');
-  headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-  if (!headers.get('Cache-Control')) {
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  }
-
-  const contentType = headers.get('Content-Type') || 'application/octet-stream';
-  const forceDownload = url.searchParams.get('download') === '1';
-  const fileName = sanitizeFileName(object.customMetadata?.originalName || key.split('/').pop() || 'file');
-  const disposition = !forceDownload && isInlineSafeMime(contentType) ? 'inline' : 'attachment';
-  headers.set('Content-Disposition', `${disposition}; filename="${fileName}"`);
-
-  if (!isInlineSafeMime(contentType)) {
-    headers.set('Content-Security-Policy', 'sandbox');
-  }
-
-  if (!isR2ObjectBody(object)) {
-    return new Response(null, { status: 304, headers });
-  }
-
-  if (rangeHeader && object.range) {
-    const offset = object.range.offset ?? 0;
-    const length = object.range.length ?? Math.max(0, object.size - offset);
-    const end = Math.min(object.size - 1, offset + length - 1);
-    headers.set('Content-Range', `bytes ${offset}-${end}/${object.size}`);
-    headers.set('Content-Length', String(end - offset + 1));
-    return new Response(object.body, { status: 206, headers });
-  }
-
-  headers.set('Content-Length', String(object.size));
-  return new Response(object.body, { status: 200, headers });
-}
-
-async function handleFileDelete(
-  env: Env,
-  user: VerifiedFirebaseUser,
-  rawKeyPath: string,
-  corsHeaders: Headers
-): Promise<Response> {
-  if (!env.FILES_BUCKET) {
-    return jsonResponse({ error: 'R2 storage is not bound yet.', code: 'R2_UNBOUND' }, 503, corsHeaders);
-  }
-
-  const key = rawKeyPath
-    .split('/')
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch {
-        return segment;
-      }
-    })
-    .join('/');
-
-  if (!key || key.includes('..') || key.startsWith('/')) {
-    return jsonResponse({ error: 'Invalid file key.' }, 400, corsHeaders);
-  }
-
-  const head = await env.FILES_BUCKET.head(key);
-  if (!head) {
-    return jsonResponse({ ok: true, deleted: false, key }, 200, corsHeaders);
-  }
-
-  const pathParts = key.split('/');
-  const ownerMatchesMetadata = head.customMetadata?.ownerUid === user.uid;
-  const ownerMatchesPath = pathParts.length >= 3 && pathParts[1] === user.uid;
-  if (!ownerMatchesMetadata && !ownerMatchesPath) {
-    return jsonResponse({ error: 'You can only delete files that you uploaded.' }, 403, corsHeaders);
-  }
-
-  await env.FILES_BUCKET.delete(key);
-  return jsonResponse({ ok: true, deleted: true, key }, 200, corsHeaders);
-}
-
-/* ===========================
-   2. SECURE AI PROXY HANDLERS
-   =========================== */
-
 async function readBoundedJson<T>(request: Request, maxBytes: number): Promise<T> {
   const lenHeader = request.headers.get('Content-Length');
   const declared = lenHeader ? Number.parseInt(lenHeader, 10) : 0;
@@ -457,6 +221,619 @@ async function readBoundedJson<T>(request: Request, maxBytes: number): Promise<T
   } catch {
     throw new AuthError('Invalid JSON request body.', 400);
   }
+}
+
+/* ===================================================
+   1. CLOUD STORAGE, USER QUOTA & TIER HANDLERS
+   =================================================== */
+
+async function handleGetStorageUsage(
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers
+): Promise<Response> {
+  const hasR2 = Boolean(env.FILES_BUCKET);
+  const backend = getActiveStorageBackend(env);
+  await recordUserEmailIndex(env, user);
+
+  const [plan, quota, pendingUpgrade] = await Promise.all([
+    getUserPlan(env, user.uid),
+    getUserQuota(env, user.uid),
+    getUserUpgradeRequest(env, user.uid),
+  ]);
+  const spec = getPlanSpec(plan, hasR2);
+  const catalog = getPlanCatalog(hasR2);
+
+  return jsonResponse(
+    {
+      uid: user.uid,
+      email: user.email,
+      plan,
+      planLabel: spec.label,
+      priceMonthlyUsd: spec.priceMonthlyUsd,
+      storageBackend: backend,
+      usedBytes: quota.usedBytes,
+      quotaBytes: spec.quotaBytes,
+      remainingBytes: Math.max(0, spec.quotaBytes - quota.usedBytes),
+      maxFileBytes: spec.maxFileBytes,
+      fileCount: quota.fileCount,
+      aiUsedToday: getDailyAiUsed(user.uid),
+      aiDailyLimit: spec.aiDailyLimit,
+      isOwner: isOwnerUser(user, env),
+      pendingUpgrade,
+      files: quota.files,
+      plans: [catalog.free, catalog.plus, catalog.pro],
+    },
+    200,
+    corsHeaders,
+    { 'Cache-Control': 'no-store' }
+  );
+}
+
+async function handleFileUpload(
+  request: Request,
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers,
+  url: URL
+): Promise<Response> {
+  const backend = getActiveStorageBackend(env);
+  if (backend === 'none') {
+    return jsonResponse(
+      {
+        error: 'Cloud file storage is not bound on this Worker yet.',
+        code: 'STORAGE_UNBOUND',
+      },
+      503,
+      corsHeaders
+    );
+  }
+
+  const limited = enforceRateLimit('upload', user.uid, 30, 60_000, corsHeaders);
+  if (limited) return limited;
+
+  const hasR2 = backend === 'r2';
+  const [plan, quota] = await Promise.all([
+    getUserPlan(env, user.uid),
+    getUserQuota(env, user.uid),
+  ]);
+  const spec = getPlanSpec(plan, hasR2);
+  const effectiveMaxFileBytes = Math.min(spec.maxFileBytes, HARD_MAX_UPLOAD_BYTES);
+
+  const contentTypeHeader = request.headers.get('Content-Type') ?? '';
+  const contentLengthHeader = request.headers.get('Content-Length');
+  const declaredLen = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : 0;
+  if (Number.isFinite(declaredLen) && declaredLen > effectiveMaxFileBytes + 1024 * 64) {
+    return jsonResponse(
+      {
+        error: `Your ${spec.label} plan allows files up to ${formatBytesCompact(effectiveMaxFileBytes)}. Upgrade to upload larger files (up to 25 MB).`,
+        code: 'FILE_TOO_LARGE_FOR_PLAN',
+        plan,
+        maxFileBytes: effectiveMaxFileBytes,
+        upgradeRequired: plan !== 'pro',
+      },
+      413,
+      corsHeaders
+    );
+  }
+
+  let folder = sanitizeFolder(request.headers.get('X-Folder') ?? url.searchParams.get('folder'));
+  let originalName = sanitizeFileName(
+    decodeURIComponent(request.headers.get('X-File-Name') ?? url.searchParams.get('name') ?? 'upload.bin')
+  );
+  let mimeType = 'application/octet-stream';
+  let fileBytes: ArrayBuffer;
+
+  if (contentTypeHeader.toLowerCase().includes('multipart/form-data')) {
+    const form = await request.formData();
+    const fileEntry = form.get('file');
+    const folderEntry = form.get('folder');
+    if (typeof folderEntry === 'string' && folderEntry.trim()) {
+      folder = sanitizeFolder(folderEntry);
+    }
+    if (!fileEntry || typeof fileEntry === 'string') {
+      return jsonResponse({ error: 'Missing "file" field in multipart upload.' }, 400, corsHeaders);
+    }
+    const fileBlob = fileEntry as File;
+    if (fileBlob.size <= 0) {
+      return jsonResponse({ error: 'Uploaded file is empty.' }, 400, corsHeaders);
+    }
+    if (fileBlob.size > effectiveMaxFileBytes) {
+      return jsonResponse(
+        {
+          error: `Your ${spec.label} plan allows files up to ${formatBytesCompact(effectiveMaxFileBytes)}. Upgrade to upload larger files.`,
+          code: 'FILE_TOO_LARGE_FOR_PLAN',
+          plan,
+          maxFileBytes: effectiveMaxFileBytes,
+          upgradeRequired: plan !== 'pro',
+        },
+        413,
+        corsHeaders
+      );
+    }
+    originalName = sanitizeFileName(fileBlob.name || originalName);
+    mimeType = (fileBlob.type || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    fileBytes = await fileBlob.arrayBuffer();
+  } else {
+    if (!request.body) {
+      return jsonResponse({ error: 'Empty upload request body.' }, 400, corsHeaders);
+    }
+    mimeType = (contentTypeHeader || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    fileBytes = await request.arrayBuffer();
+  }
+
+  const sizeBytes = fileBytes.byteLength;
+  if (sizeBytes <= 0) {
+    return jsonResponse({ error: 'Uploaded file is empty.' }, 400, corsHeaders);
+  }
+  if (sizeBytes > effectiveMaxFileBytes) {
+    return jsonResponse(
+      {
+        error: `Your ${spec.label} plan allows files up to ${formatBytesCompact(effectiveMaxFileBytes)}. Upgrade to upload larger files.`,
+        code: 'FILE_TOO_LARGE_FOR_PLAN',
+        plan,
+        maxFileBytes: effectiveMaxFileBytes,
+        upgradeRequired: plan !== 'pro',
+      },
+      413,
+      corsHeaders
+    );
+  }
+
+  // Enforce per-tier total storage quota BEFORE persisting the blob
+  if (quota.usedBytes + sizeBytes > spec.quotaBytes) {
+    return jsonResponse(
+      {
+        error: `Storage limit reached (${formatBytesCompact(quota.usedBytes)} / ${formatBytesCompact(spec.quotaBytes)} on ${spec.label}). Delete old files or upgrade your plan for more space.`,
+        code: 'STORAGE_QUOTA_EXCEEDED',
+        plan,
+        usedBytes: quota.usedBytes,
+        quotaBytes: spec.quotaBytes,
+        requiredBytes: sizeBytes,
+        upgradeRequired: plan !== 'pro',
+      },
+      402,
+      corsHeaders
+    );
+  }
+
+  if (BLOCKED_UPLOAD_MIME_TYPES.has(mimeType)) {
+    return jsonResponse(
+      { error: `Uploads with MIME type "${mimeType}" are blocked for security.` },
+      415,
+      corsHeaders
+    );
+  }
+
+  const uniqueId = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  const key = `${folder}/${user.uid}/${Date.now()}_${uniqueId}_${originalName}`;
+  const uploadedAt = new Date().toISOString();
+  let etag = `"${uniqueId}-${sizeBytes}"`;
+
+  if (env.FILES_BUCKET) {
+    const putObj = await env.FILES_BUCKET.put(key, fileBytes, {
+      httpMetadata: {
+        contentType: mimeType,
+        cacheControl: 'public, max-age=31536000, immutable',
+      },
+      customMetadata: {
+        ownerUid: user.uid,
+        originalName,
+        folder,
+      },
+    });
+    if (putObj?.httpEtag) etag = putObj.httpEtag;
+  } else if (env.FILES_KV) {
+    const meta: KVBlobMetadata = {
+      ownerUid: user.uid,
+      originalName,
+      contentType: mimeType,
+      size: sizeBytes,
+      folder,
+      uploadedAt,
+      etag,
+    };
+    await env.FILES_KV.put(`blob:${key}`, fileBytes, {
+      metadata: meta as unknown as Record<string, unknown>,
+    });
+  }
+
+  const encodedKey = key
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  const publicUrl = `${url.origin}/api/files/${encodedKey}`;
+
+  const updatedQuota = await addFileToUserQuota(env, user.uid, {
+    key,
+    url: publicUrl,
+    originalName,
+    contentType: mimeType,
+    size: sizeBytes,
+    folder,
+    uploadedAt,
+    backend,
+  });
+  await recordUserEmailIndex(env, user);
+
+  return jsonResponse(
+    {
+      key,
+      url: publicUrl,
+      size: sizeBytes,
+      contentType: mimeType,
+      originalName,
+      folder,
+      storageBackend: backend,
+      etag,
+      usage: {
+        plan,
+        usedBytes: updatedQuota.usedBytes,
+        quotaBytes: spec.quotaBytes,
+        remainingBytes: Math.max(0, spec.quotaBytes - updatedQuota.usedBytes),
+        fileCount: updatedQuota.fileCount,
+      },
+    },
+    201,
+    corsHeaders
+  );
+}
+
+async function handleFileRead(
+  request: Request,
+  env: Env,
+  rawKeyPath: string,
+  url: URL
+): Promise<Response> {
+  const corsHeaders = buildCorsHeaders(request, env, true);
+  if (getActiveStorageBackend(env) === 'none') {
+    return jsonResponse({ error: 'Cloud storage is not bound yet.', code: 'STORAGE_UNBOUND' }, 503, corsHeaders);
+  }
+
+  const key = rawKeyPath
+    .split('/')
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join('/');
+
+  if (!key || key.includes('..') || key.startsWith('/')) {
+    return jsonResponse({ error: 'Invalid file key.' }, 400, corsHeaders);
+  }
+
+  const forceDownload = url.searchParams.get('download') === '1';
+
+  // 1. Try R2 first when bound
+  if (env.FILES_BUCKET) {
+    if (request.method === 'HEAD') {
+      const head = await env.FILES_BUCKET.head(key);
+      if (head) {
+        const headers = new Headers(corsHeaders);
+        head.writeHttpMetadata(headers);
+        headers.set('ETag', head.httpEtag);
+        headers.set('Content-Length', String(head.size));
+        headers.set('Accept-Ranges', 'bytes');
+        headers.set('X-Content-Type-Options', 'nosniff');
+        headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+        return new Response(null, { status: 200, headers });
+      }
+    } else {
+      const rangeHeader = request.headers.get('Range');
+      const object = await env.FILES_BUCKET.get(key, {
+        onlyIf: request.headers,
+        range: rangeHeader ? request.headers : undefined,
+      });
+      if (object) {
+        const headers = new Headers(corsHeaders);
+        object.writeHttpMetadata(headers);
+        headers.set('ETag', object.httpEtag);
+        headers.set('Accept-Ranges', 'bytes');
+        headers.set('X-Content-Type-Options', 'nosniff');
+        headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+        if (!headers.get('Cache-Control')) {
+          headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+        const contentType = headers.get('Content-Type') || 'application/octet-stream';
+        const fileName = sanitizeFileName(object.customMetadata?.originalName || key.split('/').pop() || 'file');
+        const disposition = !forceDownload && isInlineSafeMime(contentType) ? 'inline' : 'attachment';
+        headers.set('Content-Disposition', `${disposition}; filename="${fileName}"`);
+        if (!isInlineSafeMime(contentType)) headers.set('Content-Security-Policy', 'sandbox');
+
+        if (!isR2ObjectBody(object)) {
+          return new Response(null, { status: 304, headers });
+        }
+        if (rangeHeader && object.range) {
+          const offset = object.range.offset ?? 0;
+          const length = object.range.length ?? Math.max(0, object.size - offset);
+          const end = Math.min(object.size - 1, offset + length - 1);
+          headers.set('Content-Range', `bytes ${offset}-${end}/${object.size}`);
+          headers.set('Content-Length', String(end - offset + 1));
+          return new Response(object.body, { status: 206, headers });
+        }
+        headers.set('Content-Length', String(object.size));
+        return new Response(object.body, { status: 200, headers });
+      }
+    }
+  }
+
+  // 2. Serve from Cloudflare Workers KV (active default storage + seamless backward compatibility)
+  if (env.FILES_KV) {
+    const kvRes = await env.FILES_KV.getWithMetadata<KVBlobMetadata>(`blob:${key}`, {
+      type: 'stream',
+    });
+    if (!kvRes.value) {
+      return jsonResponse({ error: 'File not found.' }, 404, corsHeaders);
+    }
+
+    const meta = kvRes.metadata;
+    const contentType = meta?.contentType || 'application/octet-stream';
+    const fileName = sanitizeFileName(meta?.originalName || key.split('/').pop() || 'file');
+    const etag = meta?.etag || `"kv-${key.length}"`;
+
+    const headers = new Headers(corsHeaders);
+    headers.set('Content-Type', contentType);
+    headers.set('ETag', etag);
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (typeof meta?.size === 'number') {
+      headers.set('Content-Length', String(meta.size));
+    }
+    const disposition = !forceDownload && isInlineSafeMime(contentType) ? 'inline' : 'attachment';
+    headers.set('Content-Disposition', `${disposition}; filename="${fileName}"`);
+    if (!isInlineSafeMime(contentType)) {
+      headers.set('Content-Security-Policy', 'sandbox');
+    }
+
+    const ifNoneMatch = request.headers.get('If-None-Match');
+    if (ifNoneMatch && ifNoneMatch === etag) {
+      try {
+        await kvRes.value.cancel();
+      } catch {
+        // ignore
+      }
+      return new Response(null, { status: 304, headers });
+    }
+
+    if (request.method === 'HEAD') {
+      try {
+        await kvRes.value.cancel();
+      } catch {
+        // ignore
+      }
+      return new Response(null, { status: 200, headers });
+    }
+
+    return new Response(kvRes.value, { status: 200, headers });
+  }
+
+  return jsonResponse({ error: 'File not found.' }, 404, corsHeaders);
+}
+
+async function handleFileDelete(
+  env: Env,
+  user: VerifiedFirebaseUser,
+  rawKeyPath: string,
+  corsHeaders: Headers
+): Promise<Response> {
+  const backend = getActiveStorageBackend(env);
+  if (backend === 'none') {
+    return jsonResponse({ error: 'Cloud storage is not bound yet.', code: 'STORAGE_UNBOUND' }, 503, corsHeaders);
+  }
+
+  const key = rawKeyPath
+    .split('/')
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join('/');
+
+  if (!key || key.includes('..') || key.startsWith('/')) {
+    return jsonResponse({ error: 'Invalid file key.' }, 400, corsHeaders);
+  }
+
+  const pathParts = key.split('/');
+  const ownerMatchesPath = pathParts.length >= 3 && pathParts[1] === user.uid;
+  const isOwner = isOwnerUser(user, env);
+
+  if (!ownerMatchesPath && !isOwner) {
+    return jsonResponse({ error: 'You can only delete files that you uploaded.' }, 403, corsHeaders);
+  }
+
+  let deleted = false;
+  if (env.FILES_BUCKET) {
+    const head = await env.FILES_BUCKET.head(key);
+    if (head) {
+      if (head.customMetadata?.ownerUid && head.customMetadata.ownerUid !== user.uid && !isOwner) {
+        return jsonResponse({ error: 'You can only delete files that you uploaded.' }, 403, corsHeaders);
+      }
+      await env.FILES_BUCKET.delete(key);
+      deleted = true;
+    }
+  }
+  if (env.FILES_KV) {
+    await env.FILES_KV.delete(`blob:${key}`);
+    deleted = true;
+  }
+
+  const ownerUid = pathParts[1] || user.uid;
+  const updatedQuota = await removeFileFromUserQuota(env, ownerUid, key);
+  const plan = await getUserPlan(env, ownerUid);
+  const spec = getPlanSpec(plan, Boolean(env.FILES_BUCKET));
+
+  return jsonResponse(
+    {
+      ok: true,
+      deleted,
+      key,
+      usage: {
+        plan,
+        usedBytes: updatedQuota.usedBytes,
+        quotaBytes: spec.quotaBytes,
+        remainingBytes: Math.max(0, spec.quotaBytes - updatedQuota.usedBytes),
+        fileCount: updatedQuota.fileCount,
+      },
+    },
+    200,
+    corsHeaders
+  );
+}
+
+/* ===================================================
+   2. BILLING & OWNER PLAN MANAGEMENT HANDLERS
+   =================================================== */
+
+interface UpgradeRequestBody {
+  targetPlan?: string;
+  contactNote?: string;
+  displayName?: string;
+}
+
+async function handleRequestUpgrade(
+  request: Request,
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers
+): Promise<Response> {
+  if (!env.FILES_KV) {
+    return jsonResponse({ error: 'Plan system unavailable.' }, 503, corsHeaders);
+  }
+  const limited = enforceRateLimit('billing', user.uid, 10, 60_000, corsHeaders);
+  if (limited) return limited;
+
+  const body = await readBoundedJson<UpgradeRequestBody>(request, 16_384);
+  const targetPlan = body.targetPlan === 'pro' ? 'pro' : body.targetPlan === 'plus' ? 'plus' : null;
+  if (!targetPlan) {
+    return jsonResponse({ error: 'Please select "plus" or "pro" plan.' }, 400, corsHeaders);
+  }
+
+  const currentPlan = await getUserPlan(env, user.uid);
+  const reqDoc = await submitUserUpgradeRequest(
+    env,
+    user,
+    currentPlan,
+    targetPlan,
+    typeof body.contactNote === 'string' ? body.contactNote : '',
+    typeof body.displayName === 'string' ? body.displayName.trim().slice(0, 80) : null
+  );
+
+  return jsonResponse({ ok: true, request: reqDoc }, 201, corsHeaders);
+}
+
+async function handleAdminBillingOverview(
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers
+): Promise<Response> {
+  if (!isOwnerUser(user, env)) {
+    return jsonResponse({ error: 'Owner permissions required.' }, 403, corsHeaders);
+  }
+  const overview = await listAdminBillingOverview(env);
+  return jsonResponse(overview, 200, corsHeaders, { 'Cache-Control': 'no-store' });
+}
+
+interface AdminSetPlanBody {
+  uid?: string;
+  email?: string;
+  plan?: string;
+  note?: string;
+}
+
+async function handleAdminSetPlan(
+  request: Request,
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers
+): Promise<Response> {
+  if (!isOwnerUser(user, env)) {
+    return jsonResponse({ error: 'Owner permissions required.' }, 403, corsHeaders);
+  }
+  const body = await readBoundedJson<AdminSetPlanBody>(request, 16_384);
+  const nextPlan = normalizePlanId(body.plan);
+  let targetUid = typeof body.uid === 'string' ? body.uid.trim() : '';
+  const targetEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+  if (!targetUid && targetEmail) {
+    const resolved = await resolveUidByEmail(env, targetEmail);
+    if (!resolved) {
+      return jsonResponse(
+        {
+          error: `No student found for "${targetEmail}" yet. Ask them to sign into akademiai once first, or enter their Firebase UID.`,
+        },
+        404,
+        corsHeaders
+      );
+    }
+    targetUid = resolved;
+  }
+
+  if (!targetUid) {
+    return jsonResponse({ error: 'Provide a student email or UID.' }, 400, corsHeaders);
+  }
+
+  const updated = await setUserPlan(
+    env,
+    targetUid,
+    nextPlan,
+    user.email || user.uid,
+    targetEmail || null,
+    typeof body.note === 'string' ? body.note : undefined
+  );
+  const spec = getPlanSpec(nextPlan, Boolean(env.FILES_BUCKET));
+
+  return jsonResponse(
+    {
+      ok: true,
+      uid: targetUid,
+      plan: updated.plan,
+      quotaBytes: spec.quotaBytes,
+      maxFileBytes: spec.maxFileBytes,
+      aiDailyLimit: spec.aiDailyLimit,
+      updatedAt: updated.updatedAt,
+    },
+    200,
+    corsHeaders
+  );
+}
+
+/* ===================================================
+   3. SECURE AI PROXY HANDLERS (TIER-ENFORCED)
+   =================================================== */
+
+async function enforceAiTierQuota(
+  env: Env,
+  user: VerifiedFirebaseUser,
+  corsHeaders: Headers
+): Promise<Response | null> {
+  const burstLimited = enforceRateLimit('ai', user.uid, 30, 60_000, corsHeaders);
+  if (burstLimited) return burstLimited;
+
+  const plan = await getUserPlan(env, user.uid);
+  const spec = getPlanSpec(plan, Boolean(env.FILES_BUCKET));
+  const daily = consumeDailyAiQuota(user.uid, spec.aiDailyLimit);
+  if (!daily.allowed) {
+    return jsonResponse(
+      {
+        error: `Daily AI limit reached (${daily.limit}/${daily.limit} on ${spec.label}). Upgrade your plan for up to 500 AI requests/day.`,
+        code: 'AI_DAILY_QUOTA_EXCEEDED',
+        plan,
+        aiUsedToday: daily.used,
+        aiDailyLimit: daily.limit,
+        upgradeRequired: plan !== 'pro',
+      },
+      429,
+      corsHeaders
+    );
+  }
+  return null;
 }
 
 interface GeminiProxyBody {
@@ -475,22 +852,20 @@ async function handleGeminiProxy(
   if (!env.GEMINI_API_KEY) {
     return jsonResponse({ error: 'Gemini server key is not configured.' }, 503, corsHeaders);
   }
-
-  const limited = enforceRateLimit('ai', user.uid, 60, 60_000, corsHeaders);
-  if (limited) return limited;
+  const quotaBlock = await enforceAiTierQuota(env, user, corsHeaders);
+  if (quotaBlock) return quotaBlock;
 
   const body = await readBoundedJson<GeminiProxyBody>(request, MAX_AI_BODY_BYTES);
-  const model = typeof body.model === 'string' && ALLOWED_GEMINI_MODELS.has(body.model)
-    ? body.model
-    : 'gemini-3.5-flash';
+  const model =
+    typeof body.model === 'string' && ALLOWED_GEMINI_MODELS.has(body.model)
+      ? body.model
+      : 'gemini-3.5-flash';
 
   if (!Array.isArray(body.contents) || body.contents.length === 0) {
     return jsonResponse({ error: 'Missing Gemini "contents" array.' }, 400, corsHeaders);
   }
 
-  const upstreamPayload: Record<string, unknown> = {
-    contents: body.contents,
-  };
+  const upstreamPayload: Record<string, unknown> = { contents: body.contents };
   if (body.generationConfig && typeof body.generationConfig === 'object') {
     upstreamPayload.generationConfig = body.generationConfig;
   }
@@ -535,9 +910,8 @@ async function handleOpenRouterProxy(
   if (!env.OPENROUTER_API_KEY) {
     return jsonResponse({ error: 'OpenRouter server key is not configured.' }, 503, corsHeaders);
   }
-
-  const limited = enforceRateLimit('ai', user.uid, 60, 60_000, corsHeaders);
-  if (limited) return limited;
+  const quotaBlock = await enforceAiTierQuota(env, user, corsHeaders);
+  if (quotaBlock) return quotaBlock;
 
   const body = await readBoundedJson<OpenRouterProxyBody>(request, 1_500_000);
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
@@ -589,9 +963,8 @@ async function handleGroqProxy(
   if (!env.GROQ_API_KEY) {
     return jsonResponse({ error: 'Groq server key is not configured.' }, 503, corsHeaders);
   }
-
-  const limited = enforceRateLimit('ai', user.uid, 60, 60_000, corsHeaders);
-  if (limited) return limited;
+  const quotaBlock = await enforceAiTierQuota(env, user, corsHeaders);
+  if (quotaBlock) return quotaBlock;
 
   const body = await readBoundedJson<GroqProxyBody>(request, 1_500_000);
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
@@ -625,9 +998,9 @@ async function handleGroqProxy(
   });
 }
 
-/* ===========================
-   3. REALTIME TURN RELAY
-   =========================== */
+/* ===================================================
+   4. REALTIME TURN RELAY
+   =================================================== */
 
 interface TurnRequestBody {
   ttl?: number;
@@ -646,7 +1019,7 @@ async function handleTurnCredentials(
   const limited = enforceRateLimit('turn', user.uid, 20, 60_000, corsHeaders);
   if (limited) return limited;
 
-  let ttl = 14_400; // 4 hours default
+  let ttl = 14_400;
   try {
     const raw = await request.text();
     if (raw.trim()) {
@@ -656,7 +1029,7 @@ async function handleTurnCredentials(
       }
     }
   } catch {
-    // Use safe default TTL
+    // Use default TTL
   }
 
   const upstream = await fetch(
@@ -695,9 +1068,9 @@ async function handleTurnCredentials(
   );
 }
 
-/* ===========================
+/* ===================================================
    MAIN WORKER ENTRYPOINT
-   =========================== */
+   =================================================== */
 
 export default {
   async fetch(request: Request, env: Env, _ctx: WorkerExecutionContext): Promise<Response> {
@@ -718,6 +1091,8 @@ export default {
     let uidForLog: string | null = null;
 
     try {
+      const storageBackend = getActiveStorageBackend(env);
+
       if (path === '/health' && (method === 'GET' || method === 'HEAD')) {
         response = jsonResponse(
           {
@@ -725,11 +1100,15 @@ export default {
             service: 'akademiai-api',
             timestamp: new Date().toISOString(),
             capabilities: {
+              storage: storageBackend !== 'none',
+              storageBackend,
               r2: Boolean(env.FILES_BUCKET),
+              kv: Boolean(env.FILES_KV),
               aiGemini: Boolean(env.GEMINI_API_KEY),
               aiOpenRouter: Boolean(env.OPENROUTER_API_KEY),
               aiGroq: Boolean(env.GROQ_API_KEY),
               turn: Boolean(env.TURN_KEY_ID && env.TURN_API_TOKEN),
+              tiers: Boolean(env.FILES_KV),
             },
           },
           200,
@@ -739,6 +1118,10 @@ export default {
       } else if (isPublicFileRead) {
         const keyPath = path.slice('/api/files/'.length);
         response = await handleFileRead(request, env, keyPath, url);
+      } else if (path === '/api/storage/usage' && method === 'GET') {
+        const user = await requireUser(request, env);
+        uidForLog = user.uid;
+        response = await handleGetStorageUsage(env, user, corsHeaders);
       } else if (path === '/api/files/upload' && method === 'POST') {
         const user = await requireUser(request, env);
         uidForLog = user.uid;
@@ -748,6 +1131,18 @@ export default {
         uidForLog = user.uid;
         const keyPath = path.slice('/api/files/'.length);
         response = await handleFileDelete(env, user, keyPath, corsHeaders);
+      } else if (path === '/api/billing/request-upgrade' && method === 'POST') {
+        const user = await requireUser(request, env);
+        uidForLog = user.uid;
+        response = await handleRequestUpgrade(request, env, user, corsHeaders);
+      } else if (path === '/api/admin/billing' && method === 'GET') {
+        const user = await requireUser(request, env);
+        uidForLog = user.uid;
+        response = await handleAdminBillingOverview(env, user, corsHeaders);
+      } else if (path === '/api/admin/set-plan' && method === 'POST') {
+        const user = await requireUser(request, env);
+        uidForLog = user.uid;
+        response = await handleAdminSetPlan(request, env, user, corsHeaders);
       } else if (path === '/api/ai/gemini' && method === 'POST') {
         const user = await requireUser(request, env);
         uidForLog = user.uid;
