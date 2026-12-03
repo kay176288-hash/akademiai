@@ -5,12 +5,15 @@ import type {
   ChatMessage,
   ProviderDiagnosticResult,
 } from '../types';
+import { edgeAuthFetch, isEdgeApiConfigured } from './edgeApi';
 
 /**
- * Exact verified AI routing rules from AXIOM_CAMPUS_FINAL_SPEC.json:
- * - Primary (Google AI Studio AQ. key): ALWAYS call
- *     https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent
- *   with header "x-goog-api-key". NEVER route AQ. keys to Vertex AI.
+ * Exact verified AI routing rules:
+ * - Default (Production): Authenticated Cloudflare Edge AI Proxy (`akademiai-api`) holds all
+ *   provider API keys as encrypted Cloudflare Worker Secrets — zero API keys ship in browser JS.
+ * - Optional Override: If a user explicitly supplies their own personal API key, calls route
+ *   directly to the provider endpoint.
+ * - Primary (Gemini): gemini-3.5-flash -> gemini-3.5-flash-lite auto-fallback.
  * - Secondary Failover (OpenRouter): models ["nvidia/nemotron-3.5-lightning:free", "openrouter/free"], 12s timeout.
  * - Groq: disabled by default, 3000ms AbortController timeout + 30-min circuit breaker.
  */
@@ -19,6 +22,14 @@ export const AI_ENDPOINTS = {
   OPENROUTER_CHAT: 'https://openrouter.ai/api/v1/chat/completions',
   GROQ_CHAT: 'https://api.groq.com/openai/v1/chat/completions',
 } as const;
+
+function shouldUseEdgeProxy(customApiKey: string): boolean {
+  return isEdgeApiConfigured() && !customApiKey.trim();
+}
+
+function hasProviderAccess(customApiKey: string): boolean {
+  return Boolean(customApiKey.trim() || isEdgeApiConfigured());
+}
 
 export const AI_MODELS = {
   gemini: {
@@ -112,18 +123,29 @@ async function callGeminiModel(
     body.systemInstruction = { parts: [{ text: options.systemInstruction }] };
   }
 
-  const res = await fetchWithTimeout(
-    url,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey.trim(),
-      },
-      body: JSON.stringify(body),
-    },
-    options?.timeoutMs ?? TIMEOUTS.gemini
-  );
+  const timeoutMs = options?.timeoutMs ?? TIMEOUTS.gemini;
+  const res = shouldUseEdgeProxy(apiKey)
+    ? await edgeAuthFetch(
+        '/api/ai/gemini',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, ...body }),
+        },
+        timeoutMs
+      )
+    : await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey.trim(),
+          },
+          body: JSON.stringify(body),
+        },
+        timeoutMs
+      );
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -159,24 +181,36 @@ async function callOpenRouter(
   if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
   messages.push({ role: 'user', content: prompt });
 
-  const res = await fetchWithTimeout(
-    AI_ENDPOINTS.OPENROUTER_CHAT,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey.trim()}`,
-        'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://akademiai-app.web.app',
-        'X-Title': 'akademiai',
-      },
-      body: JSON.stringify({
-        models: [...AI_MODELS.openrouter.fallbackArray],
-        messages,
-        temperature: 0.4,
-      }),
-    },
-    TIMEOUTS.openrouter
-  );
+  const openRouterPayload = {
+    models: [...AI_MODELS.openrouter.fallbackArray],
+    messages,
+    temperature: 0.4,
+  };
+
+  const res = shouldUseEdgeProxy(apiKey)
+    ? await edgeAuthFetch(
+        '/api/ai/openrouter',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(openRouterPayload),
+        },
+        TIMEOUTS.openrouter
+      )
+    : await fetchWithTimeout(
+        AI_ENDPOINTS.OPENROUTER_CHAT,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey.trim()}`,
+            'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://akademiai-app.web.app',
+            'X-Title': 'akademiai',
+          },
+          body: JSON.stringify(openRouterPayload),
+        },
+        TIMEOUTS.openrouter
+      );
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -204,18 +238,29 @@ async function callGroq(
   messages.push({ role: 'user', content: prompt });
 
   try {
-    const res = await fetchWithTimeout(
-      AI_ENDPOINTS.GROQ_CHAT,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey.trim()}`,
-        },
-        body: JSON.stringify({ model, messages, temperature: 0.4 }),
-      },
-      TIMEOUTS.groq
-    );
+    const groqPayload = { model, messages, temperature: 0.4 };
+    const res = shouldUseEdgeProxy(apiKey)
+      ? await edgeAuthFetch(
+          '/api/ai/groq',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(groqPayload),
+          },
+          TIMEOUTS.groq
+        )
+      : await fetchWithTimeout(
+          AI_ENDPOINTS.GROQ_CHAT,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey.trim()}`,
+            },
+            body: JSON.stringify(groqPayload),
+          },
+          TIMEOUTS.groq
+        );
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       throw new Error(`Groq HTTP ${res.status}: ${errText.slice(0, 160)}`);
@@ -231,7 +276,7 @@ async function callGroq(
 }
 
 function isGroqAvailable(settings: AISettings): boolean {
-  if (!settings.groqEnabled || !settings.groqApiKey.trim()) return false;
+  if (!settings.groqEnabled || !hasProviderAccess(settings.groqApiKey)) return false;
   if (settings.groqCircuitBrokenUntil && Date.now() < settings.groqCircuitBrokenUntil) {
     return false;
   }
@@ -275,8 +320,8 @@ export async function invokeTextTask(params: {
     params;
   const started = performance.now();
 
-  // 1. Primary: Google AI Studio (Gemini)
-  if (settings.geminiEnabled && settings.geminiApiKey.trim()) {
+  // 1. Primary: Google AI Studio (Gemini) via secure Cloudflare Edge AI Proxy
+  if (settings.geminiEnabled && hasProviderAccess(settings.geminiApiKey)) {
     const primary =
       profile === 'fast' || profile === 'audio'
         ? AI_MODELS.gemini.fast
@@ -348,7 +393,7 @@ export async function invokeTextTask(params: {
   }
 
   // 3. Secondary Failover: OpenRouter (text-only)
-  if (!mediaPart && settings.openrouterEnabled && settings.openrouterApiKey.trim()) {
+  if (!mediaPart && settings.openrouterEnabled && hasProviderAccess(settings.openrouterApiKey)) {
     try {
       const res = await callOpenRouter(settings.openrouterApiKey, prompt, systemInstruction);
       return {
@@ -397,7 +442,7 @@ export async function invokeCopilotStructured(params: {
       cleanMediaPart?.mimeType?.startsWith('audio/')
   );
 
-  if (settings.geminiEnabled && settings.geminiApiKey.trim()) {
+  if (settings.geminiEnabled && hasProviderAccess(settings.geminiApiKey)) {
     // Always prioritize the full reasoning model first so Voice commands, PDFs, screenshots,
     // and multi-step workspace actions execute accurately (never degrade voice to flash-lite first).
     const chain = [AI_MODELS.gemini.reasoning, AI_MODELS.gemini.fast];
@@ -455,7 +500,7 @@ export async function invokeCopilotStructured(params: {
     }
   }
 
-  if (!mediaPart && settings.openrouterEnabled && settings.openrouterApiKey.trim()) {
+  if (!mediaPart && settings.openrouterEnabled && hasProviderAccess(settings.openrouterApiKey)) {
     try {
       const res = await callOpenRouter(settings.openrouterApiKey, prompt, systemInstruction);
       return {
@@ -498,14 +543,14 @@ export async function pingProvider(
         checkedAt,
       };
     }
-    if (!settings.geminiApiKey.trim()) {
+    if (!hasProviderAccess(settings.geminiApiKey)) {
       return {
         provider: 'gemini',
         label: 'Google AI Studio (Primary)',
         model: AI_MODELS.gemini.reasoning,
         status: 'offline',
         latencyMs: null,
-        message: 'Missing VITE_GEMINI_API_KEY.',
+        message: 'AI Edge Proxy and Gemini key are unconfigured.',
         checkedAt,
       };
     }
@@ -520,7 +565,9 @@ export async function pingProvider(
         model: AI_MODELS.gemini.reasoning,
         status: 'online',
         latencyMs: Math.round(performance.now() - start),
-        message: 'Verified live via generativelanguage.googleapis.com/v1beta',
+        message: shouldUseEdgeProxy(settings.geminiApiKey)
+          ? 'Verified live via Cloudflare Edge AI Proxy'
+          : 'Verified live via generativelanguage.googleapis.com/v1beta',
         checkedAt,
       };
     } catch (primaryErr) {
@@ -721,7 +768,7 @@ export async function generateConceptDiagram(
 ): Promise<AIResult<{ kind: 'image' | 'svg'; data: string; caption: string }>> {
   const started = performance.now();
 
-  if (settings.geminiEnabled && settings.geminiApiKey.trim()) {
+  if (settings.geminiEnabled && hasProviderAccess(settings.geminiApiKey)) {
     try {
       const imgRes = await callGeminiModel(
         settings.geminiApiKey,

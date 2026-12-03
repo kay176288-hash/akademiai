@@ -10,9 +10,10 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { CallPeerDoc, CallSignalDoc, CampusUser } from '../types';
+import { fetchEdgeTurnIceServers } from './edgeApi';
 import { db } from './firebase';
 
-function buildRtcConfig(): RTCConfiguration {
+function buildRtcConfig(dynamicIceServers?: RTCIceServer[] | null): RTCConfiguration {
   const iceServers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
@@ -20,6 +21,9 @@ function buildRtcConfig(): RTCConfiguration {
     { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun4.l.google.com:19302' },
   ];
+  if (dynamicIceServers && dynamicIceServers.length > 0) {
+    iceServers.push(...dynamicIceServers);
+  }
   const turnUrl = import.meta.env.VITE_TURN_URL as string | undefined;
   const turnUser = import.meta.env.VITE_TURN_USERNAME as string | undefined;
   const turnPass = import.meta.env.VITE_TURN_CREDENTIAL as string | undefined;
@@ -32,7 +36,7 @@ function buildRtcConfig(): RTCConfiguration {
   }
   return {
     iceServers,
-    iceCandidatePoolSize: 4,
+    iceCandidatePoolSize: 6,
   };
 }
 
@@ -120,6 +124,7 @@ export class WebRtcCallSession {
   private cameraOn = false;
   private screenSharing = false;
   private destroyed = false;
+  private rtcConfig: RTCConfiguration = buildRtcConfig();
 
   constructor(chatId: string, me: CampusUser, callbacks: WebRtcCallCallbacks) {
     this.chatId = chatId;
@@ -195,6 +200,13 @@ export class WebRtcCallSession {
     this.cameraOn = opts.initialVideo;
     this.joinedAtClientMs = Date.now();
 
+    // Fetch short-lived Cloudflare Realtime TURN relay servers in parallel with local media capture
+    const turnPromise = fetchEdgeTurnIceServers().then((servers) => {
+      if (servers && servers.length > 0) {
+        this.rtcConfig = buildRtcConfig(servers);
+      }
+    }).catch(() => {});
+
     const stream = new MediaStream();
     try {
       const audioOnly = await navigator.mediaDevices.getUserMedia({
@@ -235,6 +247,9 @@ export class WebRtcCallSession {
 
     this.localStream = stream;
     this.callbacks.onLocalStreamChange(new MediaStream(stream.getTracks()));
+
+    // Ensure Cloudflare Realtime TURN credentials are ready before opening any RTCPeerConnection
+    await turnPromise;
 
     // Announce presence with sessionId + server heartbeat timestamp
     await setDoc(doc(db, 'chats', this.chatId, 'callPeers', this.me.uid), {
@@ -411,7 +426,7 @@ export class WebRtcCallSession {
     const existing = this.peerEntries.get(remoteUid);
     if (existing) return existing;
 
-    const pc = new RTCPeerConnection(buildRtcConfig());
+    const pc = new RTCPeerConnection(this.rtcConfig);
     const polite = this.me.uid > remoteUid;
     const entry: PeerEntry = {
       pc,

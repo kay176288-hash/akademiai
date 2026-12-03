@@ -57,7 +57,12 @@ import {
   getProjectById,
   searchRegisteredStudents,
 } from '../../services/firestoreService';
-import { compressImageClientSide } from '../../services/mediaService';
+import { compressImageClientSide, uploadSparkSafeImage } from '../../services/mediaService';
+import {
+  MAX_EDGE_UPLOAD_BYTES,
+  getEdgeCapabilities,
+  uploadFileToEdgeR2,
+} from '../../services/edgeApi';
 import {
   acceptFriendRequest,
   acceptRoomInvite,
@@ -1141,6 +1146,15 @@ export function RoomsHub() {
      ===================================================================== */
   const handlePickPhoto = async (file: File) => {
     try {
+      const caps = await getEdgeCapabilities();
+      if (caps?.r2) {
+        const uploaded = await uploadSparkSafeImage(
+          file,
+          `rooms/${activeConversation?.id || 'general'}/${Date.now()}_${file.name || 'photo.jpg'}`
+        );
+        setPendingPhoto({ dataUrl: uploaded.url, name: file.name || 'photo.jpg' });
+        return;
+      }
       const compressed = await compressImageClientSide(file, 1400, 340_000);
       setPendingPhoto({ dataUrl: compressed.dataUrl, name: file.name || 'photo.jpg' });
     } catch {
@@ -1153,7 +1167,44 @@ export function RoomsHub() {
       await handlePickPhoto(file);
       return;
     }
-    // Keep base64 payload comfortably under Firestore's 1MB document limit
+
+    const caps = await getEdgeCapabilities();
+    if (caps?.r2) {
+      if (file.size > MAX_EDGE_UPLOAD_BYTES) {
+        pushToast({
+          title: 'File exceeds 25 MB limit',
+          detail: `Selected ${formatFileSize(file.size)}. Please attach files up to 25 MB.`,
+          tone: 'warning',
+        });
+        return;
+      }
+      try {
+        const uploaded = await uploadFileToEdgeR2(
+          file,
+          'rooms',
+          file.name,
+          file.type || 'application/octet-stream'
+        );
+        setPendingCard({
+          type: 'file',
+          refId: `file_${Date.now().toString(36)}`,
+          title: file.name,
+          subtitle: `${formatFileSize(file.size)}${file.type ? ` · ${file.type.split('/').pop()?.toUpperCase()}` : ''}`,
+          ownerUid: userProfile?.uid,
+          ownerName: userProfile?.name,
+          ownerHandle: userProfile?.handle,
+          fileUrl: uploaded.url,
+          fileName: file.name,
+          fileType: file.type || 'application/octet-stream',
+          fileSize: file.size,
+        });
+        return;
+      } catch {
+        // Fall back to direct small-file attachment below
+      }
+    }
+
+    // Keep base64 payload comfortably under Firestore's 1MB document limit when R2 is not active
     const MAX_BYTES = 620 * 1024;
     if (file.size > MAX_BYTES) {
       pushToast({

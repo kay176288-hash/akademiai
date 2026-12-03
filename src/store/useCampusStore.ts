@@ -31,9 +31,11 @@ import { applyLanguageToDocument } from '../utils/i18n';
 
 export function getEnvDefaultAISettings(): AISettings {
   return {
-    geminiApiKey: import.meta.env.VITE_GEMINI_API_KEY ?? '',
-    openrouterApiKey: import.meta.env.VITE_OPENROUTER_API_KEY ?? '',
-    groqApiKey: import.meta.env.VITE_GROQ_API_KEY ?? '',
+    // AI provider keys live exclusively as encrypted Cloudflare Worker Secrets (`akademiai-api`).
+    // Keeping these empty ensures zero API secrets ship in the browser JS bundle.
+    geminiApiKey: '',
+    openrouterApiKey: '',
+    groqApiKey: '',
     geminiEnabled: true,
     openrouterEnabled: true,
     groqEnabled: false,
@@ -600,7 +602,7 @@ export const useCampusStore = create<CampusState>()(
     }),
     {
       name: 'axiom_campus_prefs_v3',
-      version: 1,
+      version: 2,
       migrate: (persistedState: unknown, version: number) => {
         const state = (persistedState && typeof persistedState === 'object'
           ? { ...(persistedState as Record<string, unknown>) }
@@ -608,6 +610,16 @@ export const useCampusStore = create<CampusState>()(
         if (version < 1) {
           state.palette = 'indigo';
           state.paletteCustomized = false;
+        }
+        if (version < 2 && state.aiSettings && typeof state.aiSettings === 'object') {
+          // Clear legacy browser-cached env keys so returning users automatically use the
+          // authenticated Cloudflare Edge AI Proxy.
+          state.aiSettings = {
+            ...(state.aiSettings as Record<string, unknown>),
+            geminiApiKey: '',
+            openrouterApiKey: '',
+            groqApiKey: '',
+          };
         }
         return state;
       },
@@ -632,16 +644,6 @@ export const useCampusStore = create<CampusState>()(
           document.documentElement.setAttribute('data-palette', effectivePalette);
         }
         applyLanguageToDocument(state.language || 'en');
-        const envDefaults = getEnvDefaultAISettings();
-        if (!state.aiSettings.geminiApiKey && envDefaults.geminiApiKey) {
-          state.aiSettings.geminiApiKey = envDefaults.geminiApiKey;
-        }
-        if (!state.aiSettings.openrouterApiKey && envDefaults.openrouterApiKey) {
-          state.aiSettings.openrouterApiKey = envDefaults.openrouterApiKey;
-        }
-        if (!state.aiSettings.groqApiKey && envDefaults.groqApiKey) {
-          state.aiSettings.groqApiKey = envDefaults.groqApiKey;
-        }
         state.focusSecondsLeft = (state.focusPresetMinutes || 25) * 60;
       },
     }
